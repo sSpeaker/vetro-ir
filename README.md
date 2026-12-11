@@ -1,0 +1,219 @@
+# vetro-ir: IR remote Shard for Vetro
+
+A [Vetro](https://github.com/andrearicci93/vetro) Shard that turns a Samsung TV into an IR remote centre with its own
+IR receiver and IR emitter:
+
+- **Codes:** a library of named codes (protocol and value, or raw timings) with carrier and repeat count; send,
+  edit, reorder, delete. The Control center card "IR remote" lists the first seven.
+- **Send or save a code:** a protocol and hex value, raw timings in microseconds (signs and commas are fine) or Pronto
+  hex, with any carrier from 20 to 60 kHz. *Learn* takes the next code the TV hears.
+- **IR log:** while the page is open, everything the TV's IR receiver hears, what the TV sends and, optionally, what an
+  IR sniffer on the network hears (`GET /api/ir/log`, e.g. [ugreen-switch-cec](https://github.com/sSpeaker/ugreen-switch-cec)).
+  Decoded protocol, value, address, command; raw timings and Pronto per frame; repeats and the TV hearing itself can be hidden.
+- **Remote database:** about 292,000 devices with named buttons in four databases: the
+  [Logitech Harmony IR archive](https://github.com/pickysysadmin/logitech-harmony-ir-archive) (278,220 devices from
+  7,908 brands), [Flipper-IRDB](https://github.com/Lucaslhm/Flipper-IRDB) (about 5,800),
+  [irdb](https://github.com/probonopd/irdb) (3,206 code sets) and the Xiaomi Mi Remote database (5,410 code sets of
+  1,000+ brands, from [ysard/mi_remote_database](https://github.com/ysard/mi_remote_database)).
+- **Model search in all databases:** one search box finds a model in every database at once, with no brand needed
+  (e.g. `HW-Q990`, `Sony KDL-55`; Xiaomi code sets have no model names and are found by brand and type).
+  Browsing by database, category and brand lists every model, with no cap.
+- **Find a heard code in the databases:** Find on a log row lists the devices whose remotes send that code: first the
+  ones with this exact code (protocol, device code and key), the brands with most such devices first, then the ones
+  with the same device code but other keys; every database gets its share of the rows.
+- **Send from the Samsung smart remote:** Remote on a code sends it from the remote's own IR LED instead of the TV,
+  so it reaches devices the TV cannot see. See [Sending from the smart remote](#sending-from-the-smart-remote).
+- **Virtual remote:** an opened device is drawn as a remote: power, source and mute, number pad, colour keys, a round
+  direction pad with OK, volume and channel rockers, playback and app keys; the rest under More. A key press sends it
+  from the TV. `ir/remote-ui.js` maps the databases' button names (`PowerToggle`, `Vol_up`, `KEY_VOLUMEUP`, `vol+`...)
+  to one set of roles. List shows every key with Add.
+- **Log** starts paused; Start (or Learn) turns the TV's receiver on.
+- **From other devices:** `POST /plugins/ir/api/send?name=<name>` (from the TV), `POST /plugins/ir/api/rc/send?name=<name>`
+  (from the smart remote).
+
+## Data packs
+
+Three indexes are built off the TV and published in [`data/`](data) of this repository; the TV downloads them once,
+when the Shard starts (or from the page), checks the SHA-256 that `ir/data-packs.json` pins, unpacks them and keeps
+them across updates. A new Shard version that pins other files downloads only what changed. About 10 MB:
+
+| File | What it is | Built by |
+| --- | --- | --- |
+| `harmony-catalog-*.tsv.gz` | every Harmony device: id, type, brand, model, for the search without a brand | `tools/build-harmony-catalog.cjs` from the archive's release `catalog_raw.jsonl.gz` |
+| `xiaomi-*.jsonl.gz` | the Xiaomi code sets: type, brand, set id, carrier and every key's timings | `tools/build-xiaomi-pack.cjs` from ysard's `database_dump.tar.xz` (v2.1): each code is base64 + AES-256-ECB + gzip in Xiaomi's database |
+| `code-index-*.tsv.gz`, `code-refs-*.tsv.gz` | protocol + device code -> the code sets, files and devices that use it, for Find | `tools/build-code-index.cjs` |
+
+The code index decodes every code of the four databases with the Shard's own decoder (`ir/irp-decode.js`), so a key
+heard by the TV matches a key in the index: 54,610 Harmony code sets (151,000 distinct Pronto codes, extracted from the
+archive's tarball by `tools/extract-harmony-codesets.py`), Flipper-IRDB, irdb and the Xiaomi sets; 387,000 decodes,
+119,130 index lines. To rebuild:
+
+```sh
+curl -sL https://codeload.github.com/pickysysadmin/logitech-harmony-ir-archive/tar.gz/refs/heads/main | python3 -I tools/extract-harmony-codesets.py /dev/stdin hm
+node tools/build-harmony-catalog.cjs catalog_raw.jsonl.gz hm-catalog.tsv
+node tools/build-xiaomi-pack.cjs database_dump xiaomi.jsonl
+node tools/build-code-index.cjs hm Flipper-IRDB irdb out xiaomi.jsonl
+sh tools/make-data-packs.sh hm-catalog.tsv xiaomi.jsonl out <tag>   # writes data/*.gz and ir/data-packs.json
+```
+
+Everything else is downloaded when it is needed and cached in the data folder: the Flipper-IRDB and irdb file lists,
+the Harmony brand list, a brand's models and an opened device with its code set.
+
+**Storage:** downloads and indexes live in `.data-ir` beside the Shard folder (about 100 MB with the packs unpacked),
+because Vetro replaces the Shard folder on every update and keeps only `config.json` (it skips folders starting with
+a dot when it looks for Shards).
+
+**Network:** HTTPS GET only, nothing about the user or the TV is sent: `raw.githubusercontent.com` (this repository's
+`data/`, the Harmony archive, Flipper-IRDB, irdb), `api.github.com` (the Flipper-IRDB and irdb file lists),
+`github.com` (redirects of the above). Optionally an IR sniffer on the local network that you enter on the page.
+
+## Sending from the smart remote
+
+The Samsung smart remote (SolarCell, type 0x31) has Samsung's universal-remote memory: 14 slots of up to 3 KB, each
+holding a ZipIR code set (UEI QuickSet format), and the TV can tell it over Bluetooth to send code N of a slot from its
+own IR LED. The Shard uses that with its own codes:
+
+- `ir/zipir.js` turns codes into ZipIR code sets: a timing table (up to 28 values), bursts and sequences, and per key the
+  sequence sent once and the one repeated while held. One set per carrier; a whole remote fits in one slot (a Samsung
+  TV remote, 27 keys: 321 bytes). The format was read from the remote's firmware and from the TV's `libir.so`, which
+  decode it the same way; 3,795 of 3,803 Flipper-IRDB keys came out of an emulation of the remote's own decoder
+  exactly.
+- The TV's Bluetooth service does the rest: D-Bus `org.projectx.bt_product`, `service_request_product` request 0x1071
+  (what `bluetooth_product_hid_send_mbr_data` / `_send_mbr_cmd` and Samsung's `mbr-daemon` use): `22 00 01 <slot id>
+  00 <set id> 01 00 <length> <set>` loads a set, `20 10 <slot id> <key> 00` presses a key and `... FF` releases it.
+  The Shard calls it with `gdbus`.
+- The Shard loads the library's sets when they change and then sends the key. The remote is connected only for a few
+  seconds after a key press, so press any key on it first.
+
+Tested on the S93 with its remote (firmware E1371440): a Samsung36 soundbar code and an NEC code sent by the remote and
+read back by the TV's own receiver.
+
+## Protocols
+
+- **219 IRP protocols** from `IrpProtocols.xml` of [IrpTransmogrifier](https://github.com/bengtmartensson/IrpTransmogrifier)
+  (Bengt Martensson; copying and distribution permitted with its notice, kept in `ir/irp-protocols.js`).
+  `ir/irp.js` is an IRP engine written for this Shard from the IRP specification (parser, renderer);
+  `ir/irp-decode.js` decodes received timings with all of them. Send any protocol by name and parameters
+  (D, S, F, ...); the log names the protocol and parameters of every frame. 197 of them can be sent: the others
+  are decode-only or need a carrier outside the emitter's 20-60 kHz (B&O at 455 kHz, for example).
+- `ir/protocols.js` also shows each frame as IRremoteESP8266 would (protocol and hex value, as the
+  [ugreen-switch-cec](https://github.com/sSpeaker/ugreen-switch-cec) sniffer logs it) and can send such values.
+- Anything else is kept as raw timings or Pronto hex.
+
+Decoding, measured with `node tests/irp.test.cjs` (each protocol rendered with sample values, then decoded):
+171 of 215 give the protocol and the same values; 32 give an equivalent protocol whose single frame is identical
+(NEC/NEC1/NEC2, variants that differ only in carrier, which the receiver cannot measure); 12 are not decoded
+(protocols whose bitspec holds bitfields, such as Zenith, Sejin, arctech, and two with checksums over hidden
+values). 300 random noise frames decoded as nothing.
+
+## Remote database
+
+The page browses one database at a time: pick Logitech Harmony, Flipper-IRDB, irdb or Xiaomi, a category (all but
+irdb), then a brand; the brand's devices are listed and a model filter narrows them.
+
+Harmony's device index has no device type, so `ir/harmony-types.js` carries it: built by
+`tools/build-harmony-types.py` from the archive's release asset `catalog_raw.jsonl.gz` (every device's type, gzip
+compressed: 226 KB of the Shard's 512 KB limit) plus the list of types each brand has, in the order of the archive's
+brand index (checked by a hash of the names, so a changed index turns the brand filter off instead of misleading).
+Harmony has 40 device types; soundbars are "Amplifier or soundbar".
+
+Harmony: the Shard keeps the brand list (300 KB); a brand's model list and a device with its code set are downloaded
+from GitHub when needed and cached. Every command has a Pronto code; one that decodes to an IRP protocol the TV can
+send is kept as that protocol (Samsung HW-Q990D -> Samsung36 D=48 S=15), the others as raw timings. The archive is
+marked CC0 by its author; the data itself came from Logitech's servers.
+
+`ir/flipper.js` reads Flipper `.ir` files and turns each button into a code. Flipper's encoders send every byte least
+significant bit first; the mapping follows that: NEC -> NEC1, NECext -> NEC1 or NEC1-f16, Samsung32 -> NECx2,
+SIRC/SIRC15/SIRC20 -> Sony12/15/20, RC5/RC5X -> RC5, RC6 -> RC6, Pioneer -> Pioneer, NEC42 -> Aiwa, Kaseikyo of
+Panasonic -> Panasonic. RCA and Kaseikyo of other vendors are rendered the way Flipper builds them and kept as raw
+timings; raw buttons stay raw.
+
+`node tests/flipper.test.cjs <path to a Flipper-IRDB clone>` converts every button of the database and compares the
+signal with an independent encoder written from Flipper's encoder semantics: 303,753 of 303,767 buttons convert (14
+are broken in the database), 162,501 parsed buttons checked, 0 differences; a sample of 3,000 decodes back to the same
+protocol (the 8 others are Apple remotes, decoded as the more exact Apple protocol).
+
+The database is not bundled: its CC0 dedication covers contributions after a certain commit only, and it is 65 MB.
+
+Left out on purpose: `_Converted_/CSV` (3,175 remotes, 112,208 buttons). These are irdb's code sets converted to Flipper
+files, but every button was written as NECext with the command's complement missing, whatever the original protocol
+was: irdb's `Sony/Unknown_rm-dm9/223,-1` is Sony15 D=223, the converted file says NECext address DF. Those signals are
+wrong. They come from irdb itself instead, which has them right in IRP terms (protocol, device, subdevice, function)
+that this Shard renders directly (`ir/irdb.js`). As irdb's license asks, its maintainers were told before use:
+https://github.com/probonopd/irdb/issues/268
+
+`node tests/irdb.test.cjs <path to an irdb checkout>`: 112,595 of 114,012 buttons convert and render (the rest name
+NEC1-y1/y2/y3, which are not in IrpProtocols.xml); a sample of 4,895 decodes back in 4,881 cases.
+
+Contains/accesses irdb by Simon Peter and contributors, used under permission. For licensing details and for
+information on how to contribute to the database, see https://github.com/probonopd/irdb
+
+## How it works
+
+| Piece | What it does |
+| --- | --- |
+| `/dev/lirc0` (driver `sdp-mcirb`) | IR emitter. Standard LIRC: carrier, duty cycle, `write` of u32 microsecond values. |
+| `/dev/lirc1` (driver `sdp-mcirs`) | IR sniffer. `read` returns a count of u32 microsecond values; `EPERM` means nothing yet. |
+| `helper/Program.cs` -> `irtool.dll` | `send`, `learn`, `monitor` (and `rc`, a test tool for the remote); runs as root with the TV's own `dotnet`. Embedded as base64. |
+| `ir/index.js` | Library (Shard config), log, page, card, HTTP routes. |
+| `ir/irp.js`, `ir/irp-decode.js` | IRP engine: parse, render, decode. |
+| `ir/flipper.js` | Flipper `.ir` files -> codes. |
+| `ir/irdb.js` | irdb CSV code sets -> codes. |
+| `ir/remote-ui.js`, `ir/remote-ui.css` | The virtual remote, put into the page as it is served. |
+| `ir/harmony-types.js`, `tools/build-harmony-types.py` | Device type of every Harmony device, per-brand types. |
+| `ir/zipir.js` | ZipIR code sets and Bluetooth packets for the smart remote. |
+| `ir/data-packs.json` | The data packs: file, size, SHA-256. |
+| `tools/build-irp.py` | Builds `ir/irp-protocols.js` from `irp-src/IrpProtocols.xml`. |
+
+Measured on the TV, and handled by the helper:
+
+- `lirc0` drops the last two values of every write, so two padding values are appended.
+- `lirc1` never blocks and `poll()` always says ready, and values are lost unless it is read again at once. The
+  reader sleeps 2 ms while the line is quiet and reads without pausing from the first value until 60 ms of quiet:
+  about 6 % of one core while quiet. It runs in its own systemd unit at nice -15 while the page is open (the page
+  keeps a file fresh; the helper stops 20 s after the last refresh) and appends frames to `rx.log`.
+- Frames closer than 20 ms (Sony repeats) come as one line; the Shard splits them at spaces of 10 ms or more.
+
+## Build and install
+
+```sh
+sh build-helper.sh                              # .NET SDK 8; writes ir/irtool.dll.b64
+node tests/protocols.test.cjs                   # IRremoteESP8266-style protocols, raw and Pronto parsing
+node tests/irp.test.cjs                         # IRP: all 219 parse and render; decode round trip
+node tests/flipper.test.cjs ~/Flipper-IRDB      # every database button against Flipper's encoding
+node tests/irdb.test.cjs ~/irdb                 # every irdb code set renders; decode sample
+VETRO_URL=http://<tv-ip>:8099 sh deploy.sh      # packs ir-<version>.vplugin and installs it (Developer mode on)
+```
+
+## Tested
+
+Samsung S93, Tizen 9, firmware T-PTMCDEUC-2220.4, Vetro 0.7.5 with Developer mode. Codes sent by the TV, read by the
+TV's own receiver and by an IRremoteESP8266 sniffer (UGREEN switch ESP):
+
+| Protocol | Value | TV receiver | IRremoteESP8266 |
+| --- | --- | --- | --- |
+| NEC | FFAA55 | same | same |
+| SAMSUNG | 4848AA55 | same | same |
+| SAMSUNG36 | 123456789 | same, 19 of 20 frames (1 lost two values) | same |
+| LG | 881234A | same | same |
+| JVC | A5C3 | same | same |
+| PANASONIC | 123401020304 | same | same |
+| SONY 12 / 20 | 7A5 / 12345 | same (3 frames each) | same |
+| RC5, RC5X, RC6 | 7FF, 17FF, 1F0FF | same | not decoded (RC5: UNKNOWN, RC6: no value); its raw timings match ours |
+
+The page was checked in the Vetro dashboard (library, raw code at 36 kHz, log with the sniffer). A soundbar remote
+(Samsung 36 bit) was received by the TV, also with the screen off.
+
+Not tested: other TV models, RC5/RC6 with a real device, learning from a real remote through the page.
+
+Live on the TV (0.3.x), each sent by the TV and decoded by the TV's own receiver with the same values:
+NEC1, Sony12, RC5, RC6, JVC, Samsung36, Denon, Sharp, Mitsubishi. RCA (58 kHz) was not heard by the TV's receiver.
+
+Xiaomi: the codes are Xiaomi's (its Mi Remote app's database, which Xiaomi licenses from its suppliers), decrypted by
+[ysard/mi_remote_database](https://github.com/ysard/mi_remote_database) (AGPL-3.0); `data/xiaomi-*.jsonl.gz` holds
+only the decrypted timings, for interoperability. Its code sets have no model names, only ids, as in the app.
+Air-conditioner codes are encrypted differently and mostly missing (68 sets).
+
+## Not done
+
+- Sending on a key of the TV remote (Vetro has no Shard hook for remote keys yet).

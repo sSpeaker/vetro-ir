@@ -1,0 +1,4 @@
+*.vplugin
+helper/bin/
+helper/obj/
+helper/out/

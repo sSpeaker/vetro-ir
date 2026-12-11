@@ -1,0 +1,33 @@
+{
+ "base": "https://raw.githubusercontent.com/sSpeaker/vetro-ir/main/data/",
+ "files": [
+  {
+   "name": "Harmony models",
+   "file": "harmony-catalog-2026-12-11.tsv.gz",
+   "sha256": "2c26ac6de04a3cdcf41087646d45b1689551cc7b45e3d07de072ffaa0b59073b",
+   "bytes": 2935556,
+   "out": "hm-catalog.tsv"
+  },
+  {
+   "name": "Xiaomi code sets",
+   "file": "xiaomi-2026-12-11.jsonl.gz",
+   "sha256": "81f616fcfd25a4658ccc93a4780625d22de40ad6faf8b56d79409e0ca37e22d3",
+   "bytes": 4976499,
+   "out": "xiaomi.jsonl"
+  },
+  {
+   "name": "Code index",
+   "file": "code-index-2026-12-11.tsv.gz",
+   "sha256": "ef66aa245a80cc58fee0a6e1a044406f9f96521a7a7cd079295a81aecfdf12bb",
+   "bytes": 1040946,
+   "out": "code-index.tsv"
+  },
+  {
+   "name": "Code index references",
+   "file": "code-refs-2026-12-11.tsv.gz",
+   "sha256": "70c7ccd3349bfc18cbd8d36ffd79ea30e68907e90774e5ea9065edb0aa79b1d4",
+   "bytes": 1089983,
+   "out": "code-refs.tsv"
+  }
+ ]
+}
