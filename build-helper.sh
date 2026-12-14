@@ -3,6 +3,6 @@
 set -eu
 cd "$(dirname "$0")/helper"
 dotnet build -c Release -o out --nologo -v q
-base64 -w 76 out/irtool.dll > ../ir/irtool.dll.b64
+gzip -9nc out/irtool.dll | base64 -w 76 > ../ir/irtool.dll.gz.b64
 cp out/irtool.runtimeconfig.json ../ir/irtool.runtimeconfig.json
-sha256sum out/irtool.dll
+sha256sum out/irtool.dll   # pin it as IRTOOL_SHA256 in ir/index.js

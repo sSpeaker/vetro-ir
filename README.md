@@ -154,7 +154,7 @@ information on how to contribute to the database, see https://github.com/probono
 | --- | --- |
 | `/dev/lirc0` (driver `sdp-mcirb`) | IR emitter. Standard LIRC: carrier, duty cycle, `write` of u32 microsecond values. |
 | `/dev/lirc1` (driver `sdp-mcirs`) | IR sniffer. `read` returns a count of u32 microsecond values; `EPERM` means nothing yet. |
-| `helper/Program.cs` -> `irtool.dll` | `send`, `learn`, `monitor` (and `rc`, a test tool for the remote); runs as root with the TV's own `dotnet`. Embedded as base64. |
+| `helper/Program.cs` -> `irtool.dll` | `send`, `learn`, `monitor` (and `rc`, a test tool for the remote); runs as root with the TV's own `dotnet`. Embedded gzip + base64 (`irtool.dll.gz.b64`), its SHA-256 pinned in `ir/index.js` (`IRTOOL_SHA256`); built with .NET SDK 8.0.100 (`helper/global.json`) so the Vetro catalog can rebuild it byte for byte. |
 | `ir/index.js` | Library (Shard config), log, page, card, HTTP routes. |
 | `ir/irp.js`, `ir/irp-decode.js` | IRP engine: parse, render, decode. |
 | `ir/flipper.js` | Flipper `.ir` files -> codes. |

@@ -19,6 +19,8 @@ var IRP_LIST = require('./irp-protocols.js');
 var path = require('path');
 var crypto = require('crypto');
 var zlib = require('zlib');
+// SHA-256 of irtool.dll, rebuilt from helper/Program.cs (in the catalog: scripts/build-ir-helper.cjs --check)
+var IRTOOL_SHA256 = '32f2c5210568d4b8878431f0aa953b13c097261b870c563975e0f53208d8c76b';
 // The virtual remote (ir/remote-ui.js, .css) is written as ordinary files and put into the page as it is served.
 function asset(name) { try { return fs.readFileSync(path.join(__dirname, name), 'utf8'); } catch (e) { return ''; } }
 var REMOTE_UI_JS = asset('remote-ui.js'), REMOTE_UI_CSS = asset('remote-ui.css');
@@ -214,7 +216,8 @@ module.exports = function (ctx) {
 
     // ---- helper ----
     function unpack() {
-        var want = buf(fs.readFileSync(ctx.dir + '/irtool.dll.b64', 'utf8').replace(/\s+/g, ''), 'base64');
+        var want = zlib.gunzipSync(buf(fs.readFileSync(ctx.dir + '/irtool.dll.gz.b64', 'utf8').replace(/\s+/g, ''), 'base64'));
+        if (crypto.createHash('sha256').update(want).digest('hex') !== IRTOOL_SHA256) throw new Error('irtool.dll is not the reviewed build');
         try { fs.mkdirSync(BIN); } catch (e) { /* exists */ }
         var have = null;
         try { have = fs.readFileSync(BIN + '/irtool.dll'); } catch (e) { have = null; }
@@ -599,14 +602,14 @@ module.exports = function (ctx) {
     var PACKS = require('./data-packs.json');
     var CAT_TSV = DATA + '/hm-catalog.tsv', XI_FILE = DATA + '/xiaomi.jsonl', XI_INDEX = DATA + '/xiaomi-index.json';
     var hmCat = { rows: null };
-    var packs = { state: null, note: '', got: 0, total: 0, current: '' };
+    var packs = { state: null, note: '', got: 0, total: 0, current: '' }, packTimer = null, packReq = null;
     function packBase() {
         var b = (ctx.config.get() || {}).dataBase;   // a LAN mirror for testing: http://<private address>:<port>/
         return typeof b === 'string' && /^http:\/\/(192\.168|10\.|172\.(1[6-9]|2\d|3[01]))[\d.]*(:\d+)?\/$/.test(b) ? b : PACKS.base;
     }
     function download(url, file, hops) {
         return new Promise(function (resolve, reject) {
-            var req = (url.indexOf('https:') === 0 ? https : http).get(url, { headers: { 'User-Agent': 'vetro-ir-shard' } }, function (res) {
+            var req = packReq = (url.indexOf('https:') === 0 ? https : http).get(url, { headers: { 'User-Agent': 'vetro-ir-shard' } }, function (res) {
                 if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && (hops || 0) < 5) {
                     res.resume();
                     return download(res.headers.location, file, (hops || 0) + 1).then(resolve, reject);
@@ -615,11 +618,12 @@ module.exports = function (ctx) {
                 var out = fs.createWriteStream(file);
                 res.on('data', function (d) { packs.got += d.length; });
                 res.pipe(out);
-                out.on('finish', function () { resolve(); });
+                out.on('finish', function () { if (packReq === req) packReq = null; resolve(); });
                 out.on('error', reject);
                 res.on('error', reject);
             });
             req.on('error', reject);
+            req.on('abort', function () { reject(new Error('stopped')); });
             req.setTimeout(60000, function () { req.abort(); reject(new Error('the download stalled')); });
         });
     }
@@ -717,9 +721,9 @@ module.exports = function (ctx) {
         return Promise.resolve().then(function () {
             var x = xiOf(path);
             if (!x) throw new Error('not in the Xiaomi database');
-            var fd = fs.openSync(XI_FILE, 'r'), buf = Buffer.alloc(x.l);
-            try { fs.readSync(fd, buf, 0, x.l, x.o); } finally { fs.closeSync(fd); }
-            var set = JSON.parse(buf.toString('utf8')), info = {};
+            var fd = fs.openSync(XI_FILE, 'r'), line = new Buffer(x.l);
+            try { fs.readSync(fd, line, 0, x.l, x.o); } finally { fs.closeSync(fd); }
+            var set = JSON.parse(line.toString('utf8')), info = {};
             irpInfo().forEach(function (e) { info[e.name] = e; });
             var d = xiDescribe(x);
             d.source = 'Xiaomi Mi Remote database';
@@ -1347,8 +1351,8 @@ module.exports = function (ctx) {
     load();
 
     return {
-        start: function () { load(); try { unpack(); } catch (e) { /* reported when the page starts the receiver */ } catBuild(); },
-        stop: function () { stopListening(); },
+        start: function () { load(); try { unpack(); } catch (e) { /* reported when the page starts the receiver */ } packTimer = setTimeout(function () { packTimer = null; catBuild(); }, 5000); },
+        stop: function () { stopListening(); if (packTimer) { clearTimeout(packTimer); packTimer = null; } if (packReq) { packReq.abort(); packReq = null; } },
         status: function () { load(); return { codes: cfg.codes.length, receiver: receiverState().state }; },
         card: function () {
             load();
