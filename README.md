@@ -139,7 +139,7 @@ Left out on purpose: `_Converted_/CSV` (3,175 remotes, 112,208 buttons). These a
 files, but every button was written as NECext with the command's complement missing, whatever the original protocol
 was: irdb's `Sony/Unknown_rm-dm9/223,-1` is Sony15 D=223, the converted file says NECext address DF. Those signals are
 wrong. They come from irdb itself instead, which has them right in IRP terms (protocol, device, subdevice, function)
-that this Shard renders directly (`ir/irdb.js`). As irdb's license asks, its maintainers were told before use:
+that this Shard renders directly (`ir/irdb.js`). As irdb's license asks, its maintainers were told before use, and welcomed it:
 https://github.com/probonopd/irdb/issues/268
 
 `node tests/irdb.test.cjs <path to an irdb checkout>`: 112,595 of 114,012 buttons convert and render (the rest name
