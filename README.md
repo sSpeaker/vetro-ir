@@ -3,6 +3,12 @@
 A [Vetro](https://github.com/andrearicci93/vetro) Shard that turns a Samsung TV into an IR remote centre with its own
 IR receiver and IR emitter:
 
+- **My remotes:** your own remotes from the saved codes. Each button sits on a grid (2 to 8 columns) and is placed on
+  its own: click an empty cell to add one, drag it to move it, drag its corner to resize it (up to the full width and 6
+  rows high); every move snaps to the grid and a button never overlaps another. A button has its own label or symbol,
+  shape (rounded, square, round, pill) and colour, sends one saved code, and sends it from the TV or from the smart
+  remote (per button, or as the remote says). "Add all saved codes" fills the free cells. `ir/my-remotes.js`,
+  `ir/my-remotes.css`; kept in the Shard's config (up to 20 remotes of 150 buttons).
 - **Codes:** a library of named codes (protocol and value, or raw timings) with carrier and repeat count; send,
   edit, reorder, delete. The Control center card "IR remote" lists the first seven.
 - **Send or save a code:** a protocol and hex value, raw timings in microseconds (signs and commas are fine) or Pronto

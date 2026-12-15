@@ -21,9 +21,11 @@ var crypto = require('crypto');
 var zlib = require('zlib');
 // SHA-256 of irtool.dll, rebuilt from helper/Program.cs (in the catalog: scripts/build-ir-helper.cjs --check)
 var IRTOOL_SHA256 = 'c65a79c9bf6491529e49317d52a0a60bde0f7a3ceaa10a98624133e660dec8d3';
-// The virtual remote (ir/remote-ui.js, .css) is written as ordinary files and put into the page as it is served.
+// The virtual remote (ir/remote-ui.js, .css) and My remotes (ir/my-remotes.js, .css) are written as ordinary files
+// and put into the page as it is served.
 function asset(name) { try { return fs.readFileSync(path.join(__dirname, name), 'utf8'); } catch (e) { return ''; } }
 var REMOTE_UI_JS = asset('remote-ui.js'), REMOTE_UI_CSS = asset('remote-ui.css');
+var MY_REMOTES_JS = asset('my-remotes.js'), MY_REMOTES_CSS = asset('my-remotes.css');
 
 function buf(s, enc) {
     return (typeof Buffer.from === 'function' && Buffer.from !== Uint8Array.from) ? Buffer.from(s, enc) : new Buffer(s, enc);
@@ -119,6 +121,7 @@ function sameRaw(a, b) {
 }
 
 module.exports = function (ctx) {
+    if (!MY_REMOTES_JS) { try { MY_REMOTES_JS = fs.readFileSync(ctx.dir + '/my-remotes.js', 'utf8'); MY_REMOTES_CSS = fs.readFileSync(ctx.dir + '/my-remotes.css', 'utf8'); } catch (e) { /* the page works without them */ } }
     if (!REMOTE_UI_JS) { try { REMOTE_UI_JS = fs.readFileSync(ctx.dir + '/remote-ui.js', 'utf8'); REMOTE_UI_CSS = fs.readFileSync(ctx.dir + '/remote-ui.css', 'utf8'); } catch (e) { /* the page works without the remote view */ } }
     var BIN = ctx.dir + '/bin';
     // Downloads and indexes live beside the Shard folder: Vetro replaces the folder on every update, keeping only
@@ -142,14 +145,38 @@ module.exports = function (ctx) {
         });
         cfg.codes = list;
         cfg.sniffer = snifferAddress(c.sniffer) || '';
+        cfg.remotes = (Array.isArray(c.remotes) ? c.remotes : []).map(cleanRemote).filter(Boolean).slice(0, MAX_REMOTES);
     }
     var rev = Date.now();                     // changes with every save: the page reloads the library when it differs
     function save() {
         rev++;
         var c = ctx.config.get() || {};
-        c.codes = cfg.codes; c.sniffer = cfg.sniffer;
+        c.codes = cfg.codes; c.sniffer = cfg.sniffer; c.remotes = cfg.remotes;
         ctx.config.set(c);
     }
+    // ---- my remotes: buttons on a grid, each sending one saved code ----
+    var MAX_REMOTES = 20, MAX_BUTTONS = 150, SHAPES = ['rounded', 'square', 'circle', 'pill'],
+        COLOURS = ['', 'accent', 'red', 'green', 'yellow', 'purple', 'gray'], VIAS = ['', 'tv', 'remote'];
+    function int(v, lo, hi) { v = Math.floor(+v); return isFinite(v) && v >= lo && v <= hi ? v : null; }
+    function text(v, n) { return String(v == null ? '' : v).replace(/[\u0000-\u001f]/g, '').trim().slice(0, n); }
+    // a remote from the page or the config, or null; buttons that leave the grid or overlap are dropped
+    function cleanRemote(r) {
+        if (!r || typeof r !== 'object') return null;
+        var cols = int(r.cols, 2, 8) || 4, out = { id: /^[a-z0-9]{1,12}$/.test(String(r.id || '')) ? String(r.id) : '',
+            name: text(r.name, 40) || 'Remote', cols: cols, via: r.via === 'remote' ? 'remote' : 'tv', buttons: [] };
+        (Array.isArray(r.buttons) ? r.buttons : []).slice(0, MAX_BUTTONS).forEach(function (b) {
+            if (!b || typeof b !== 'object') return;
+            var x = int(b.x, 0, cols - 1), y = int(b.y, 0, 59), w = int(b.w, 1, cols), h = int(b.h, 1, 6);
+            if (x === null || y === null || w === null || h === null || x + w > cols) return;
+            var clash = out.buttons.some(function (o) { return x < o.x + o.w && o.x < x + w && y < o.y + o.h && o.y < y + h; });
+            if (clash) return;
+            out.buttons.push({ x: x, y: y, w: w, h: h, shape: SHAPES.indexOf(b.shape) >= 0 ? b.shape : 'rounded',
+                color: COLOURS.indexOf(b.color) >= 0 ? b.color : '', label: text(b.label, 24), glyph: text(b.glyph, 4),
+                code: /^[a-z0-9]{1,12}$/.test(String(b.code || '')) ? String(b.code) : '', via: VIAS.indexOf(b.via) >= 0 ? b.via : '' });
+        });
+        return out;
+    }
+
     // A code from the page or the config: { code } or { error }. Protocol codes are checked by encoding them.
     function checkCode(x) {
         if (!x || typeof x !== 'object') return { error: 'no code' };
@@ -201,6 +228,12 @@ module.exports = function (ctx) {
         for (;;) {
             var id = Math.random().toString(36).slice(2, 8);
             if (/^[a-z0-9]{4,}$/.test(id) && !find(id)) return id;
+        }
+    }
+    function newRemoteId() {
+        for (;;) {
+            var id = 'r' + Math.random().toString(36).slice(2, 9);
+            if (!cfg.remotes.some(function (x) { return x.id === id; })) return id;
         }
     }
     // The library name of a heard or sent code, or ''.
@@ -1114,7 +1147,16 @@ module.exports = function (ctx) {
         '.muted{color:var(--muted)}.err{color:var(--danger)}.ok{color:var(--ok)}.msg{min-height:1.5em;margin:12px 0 0;font-size:12px}' +
         '.mono{font-family:ui-monospace,Menlo,monospace;font-size:12px}#log{max-height:520px;overflow:auto;border:1px solid var(--border);border-radius:8px;margin-top:12px}' +
         '#log td,#log th{white-space:nowrap;padding:4px 8px}#lt th{position:sticky;top:0;z-index:1;background:var(--surface)}#lt td.raw{white-space:normal;word-break:break-all}' +
-        '.in{color:var(--ok)}.out{color:var(--sent)}.echo{opacity:.55}.ext{color:var(--bus)}.rep{opacity:.6}' + REMOTE_UI_CSS + '</style></head><body>' +
+        '.in{color:var(--ok)}.out{color:var(--sent)}.echo{opacity:.55}.ext{color:var(--bus)}.rep{opacity:.6}' + REMOTE_UI_CSS + MY_REMOTES_CSS + '</style></head><body>' +
+
+        '<div class="panel"><h2>My remotes</h2>' +
+        '<p class="note">Your own remotes from the saved codes: every button sits on a grid and sends one code, from the TV or from the Samsung smart remote.</p>' +
+        '<div class="row"><label class="field" style="flex:1 1 200px"><span>Remote</span><select id="mrs"></select></label>' +
+        '<button id="mrnew" class="small">New</button><button id="mredit" class="small">Edit</button><button id="mrdel" class="small">Delete</button></div>' +
+        '<div class="row" id="mrtools" style="display:none"><label class="field" style="flex:1 1 160px"><span>Name</span><input type="text" id="mrname" maxlength="40"></label><label class="field"><span>Columns</span><select id="mrcols"><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option></select></label>' +
+        '<label class="field"><span>Buttons send from</span><select id="mrvia"><option value="tv">The TV</option><option value="remote">The smart remote</option></select></label>' +
+        '<button id="mrfill" class="small">Add all saved codes</button></div>' +
+        '<div class="wide"><div id="mrgrid"></div></div><div id="mrprops"></div><p id="mrmsg" class="msg" aria-live="polite"></p></div>' +
 
         '<div class="panel"><h2>Codes</h2>' +
         '<p class="note">Send goes out of the TV\'s own IR emitter, so the device has to see the TV. The Control center card "IR remote" lists the first seven codes. ' +
@@ -1171,11 +1213,12 @@ module.exports = function (ctx) {
         '<a href="https://github.com/sSpeaker/ugreen-switch-cec" target="_blank" rel="noopener">github.com/sSpeaker/ugreen-switch-cec</a>. Handy to check what the TV sends.</p>' +
         '<div id="log"><table class="mono" id="lt"><tr><th>Time</th><th></th><th>Protocol</th><th>Parameters</th><th>IRremoteESP8266</th><th>Name</th><th></th></tr></table></div></div>' +
 
-        '<script>' + REMOTE_UI_JS + ';' +
+        '<script>' + REMOTE_UI_JS + ';' + MY_REMOTES_JS + ';' +
         'var C={codes:[],sniffer:""},PR=[],IP=[],REV=0,E={},off=0,cap=false,timer=null,learning=false,cand=null,editing=null;function $(i){return document.getElementById(i)}' +
         'function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;"}[c]})}' +
         'function j(r){if(!r.ok)return r.json().then(function(d){throw new Error(d.error||d.note||"HTTP "+r.status)},function(){throw new Error("HTTP "+r.status)});return r.json()}' +
-        'function post(p,b){return fetch(p,{method:"POST",headers:{"Content-Type":"text/plain"},body:JSON.stringify(b||{})}).then(j)}' +
+        'function sure(el,text){if(el.getAttribute("data-sure")){el.removeAttribute("data-sure");el.textContent=el.getAttribute("data-was");return true}el.setAttribute("data-sure","1");el.setAttribute("data-was",el.textContent);el.textContent=text;setTimeout(function(){if(el.getAttribute("data-sure")){el.removeAttribute("data-sure");el.textContent=el.getAttribute("data-was")}},4000);return false}' +
+        'function sure(el,text){if(el.getAttribute("data-sure")){el.removeAttribute("data-sure");el.textContent=el.getAttribute("data-was");return true}el.setAttribute("data-sure","1");el.setAttribute("data-was",el.textContent);el.textContent=text;setTimeout(function(){if(el.getAttribute("data-sure")){el.removeAttribute("data-sure");el.textContent=el.getAttribute("data-was")}},4000);return false}function post(p,b){return fetch(p,{method:"POST",headers:{"Content-Type":"text/plain"},body:JSON.stringify(b||{})}).then(j)}' +
         'function say(id,t,c){$(id).innerHTML=c?"<span class="+c+">"+esc(t)+"</span>":esc(t)}' +
         'function pinfo(p){for(var i=0;i<PR.length;i++)if(PR[i].proto===p)return PR[i];return null}' +
         'function kHz(hz){return (Math.round(hz/100)/10)+" kHz"}' +
@@ -1187,8 +1230,8 @@ module.exports = function (ctx) {
         'C.codes.forEach(function(c,k){h+="<tr><td>"+esc(c.name)+"</td><td class=mono>"+esc(codeText(c))+"</td><td>"+kHz(c.hz)+"</td><td>"+c.times+"</td>"+' +
         '"<td><button class=small data-u="+k+(k?"":" disabled")+" aria-label=Up>\\u2191</button> <button class=small data-d="+k+(k<C.codes.length-1?"":" disabled")+" aria-label=Down>\\u2193</button> "+' +
         '"<button class=\\"small primary\\" data-s="+k+">Send</button> <button class=small data-r="+k+" title=\\"Send from the Samsung smart remote\\">Remote</button> <button class=small data-e="+k+">Edit</button> <button class=small data-x="+k+">Delete</button></td></tr>"});' +
-        'if(!C.codes.length)h="<tr><td class=muted>No codes yet. Learn one, take one from the log, or type one below.</td></tr>";$("tb").innerHTML=h}' +
-        'function loadCfg(){return fetch("config").then(j).then(function(c){C=c;PR=c.protocols;IP=c.irp||[];fillProtos();drawCodes();$("tap").value=c.sniffer||""})}' +
+        'if(!C.codes.length)h="<tr><td class=muted>No codes yet. Learn one, take one from the log, or type one below.</td></tr>";$("tb").innerHTML=h;if(window.MR)MR.codesChanged()}' +
+        'function loadCfg(){return fetch("config").then(j).then(function(c){C=c;PR=c.protocols;IP=c.irp||[];fillProtos();drawCodes();$("tap").value=c.sniffer||"";if(window.MR)MR.load(c.remotes||[])})}' +
         'function fillProtos(){if($("proto").options.length)return;$("proto").innerHTML=PR.map(function(p){return "<option>"+p.proto+"</option>"}).join("");protoChanged(true);' +
         'ipFill();iprotoChanged(true)}' +
         // the parameter fields of the chosen IRP protocol; keep: values to put in
@@ -1220,7 +1263,7 @@ module.exports = function (ctx) {
         'if((k=a("data-r"))!==null){say("tmsg","Sending from the remote\\u2026");post("rc/send",{id:C.codes[+k].id}).then(function(r){say("tmsg",r.ok?"The remote sent \\u201c"+C.codes[+k].name+"\\u201d"+(r.loaded?" (codes loaded into the remote first)":""):(r.note||"Failed"),r.ok?"ok":"err");poll()});return}' +
         'if((k=a("data-s"))!==null){say("tmsg","Sending\\u2026");post("send",{id:C.codes[+k].id}).then(function(r){say("tmsg",r.ok?"Sent \\u201c"+C.codes[+k].name+"\\u201d":(r.note||"Failed"),r.ok?"ok":"err");poll()});return}' +
         'if((k=a("data-e"))!==null){fill(C.codes[+k]);setEdit(+k);$("fh").scrollIntoView({behavior:"smooth"});return}' +
-        'if((k=a("data-x"))!==null&&confirm("Delete \\u201c"+C.codes[+k].name+"\\u201d?")){post("codes/delete",{id:C.codes[+k].id}).then(function(c){C.codes=c.codes;drawCodes();if(editing===null)return;setEdit(null)})}};' +
+        'if((k=a("data-x"))!==null&&sure(e.target,"Delete? Click again")){post("codes/delete",{id:C.codes[+k].id}).then(function(c){C.codes=c.codes;drawCodes();if(editing===null)return;setEdit(null)})}};' +
         '$("new").onclick=function(){setEdit(null);$("name").value="";say("fmsg","")};' +
         '$("snd").onclick=function(){say("fmsg","Sending\\u2026");post("send",{code:form()}).then(function(r){say("fmsg",r.ok?"Sent":(r.note||"Failed"),r.ok?"ok":"err");poll()})["catch"](function(e){say("fmsg",e.message,"err")})};' +
         '$("save").onclick=function(){var c=form();if(editing)c.id=editing;post("codes/save",c).then(function(r){if(r.error)throw new Error(r.error);C.codes=r.codes;drawCodes();' +
@@ -1304,9 +1347,10 @@ module.exports = function (ctx) {
         'if((k=a("data-bs"))!==null){dbSend(k);return}' +
         'if((k=a("data-ba"))!==null){post("codes/addmany",{codes:[dbCode(DR.buttons[+k])]}).then(function(r){C.codes=r.codes;drawCodes();say("dbmsg",r.added?"Added \u201c"+dbCode(DR.buttons[+k]).name+"\u201d to your codes":(r.skipped[0]||"Not added"),r.added?"ok":"err")})}};' +
         '$("dall").onclick=function(){var list=DR.buttons.filter(function(b){return b.code}).map(dbCode);if(!list.length)return;' +
-        'if(!confirm("Add "+list.length+" buttons of "+DR.title+" to your codes?"))return;post("codes/addmany",{codes:list}).then(function(r){C.codes=r.codes;drawCodes();' +
+        'if(!sure(this,"Add "+list.length+" codes? Click again"))return;post("codes/addmany",{codes:list}).then(function(r){C.codes=r.codes;drawCodes();' +
         'say("dbmsg","Added "+r.added+(r.skipped.length?", skipped "+r.skipped.length+" ("+r.skipped[0]+")":""),r.skipped.length?"err":"ok")})};' +
         'window.addEventListener("pagehide",function(){if(cap&&navigator.sendBeacon)navigator.sendBeacon("log/stop")});' +
+        'if(window.MR)MR.init({esc:esc,say:say,post:post,codes:function(){return C.codes},sent:function(){poll()}});' +
         'loadCfg().then(function(){kindChanged();setCap(false);dbIndex(false)});' +
         '</script></body></html>';
 
@@ -1343,7 +1387,7 @@ module.exports = function (ctx) {
         }
         return checkCode(x);
     }
-    function publicCfg() { return { codes: cfg.codes, sniffer: cfg.sniffer, protocols: ir.info(), irp: irpInfo() }; }
+    function publicCfg() { return { codes: cfg.codes, sniffer: cfg.sniffer, remotes: cfg.remotes, protocols: ir.info(), irp: irpInfo() }; }
     function handle(req, res, fn) {
         readJson(req).then(fn).then(function (r) { json(res, r); }, function (e) { json(res, { ok: false, error: e.message, note: e.message }, 400); });
     }
@@ -1494,6 +1538,31 @@ module.exports = function (ctx) {
                     cfg.codes = cfg.codes.filter(function (c) { return c.id !== String(b.id || ''); });
                     save();
                     return { ok: true, codes: cfg.codes };
+                });
+                return true;
+            }
+            if (sub === 'remotes/save' && post) {
+                handle(req, res, function (b) {
+                    load();
+                    var r = cleanRemote(b.remote);
+                    if (!r) throw new Error('no remote');
+                    var at = -1;
+                    cfg.remotes.forEach(function (x, k) { if (r.id && x.id === r.id) at = k; });
+                    if (at < 0) {
+                        if (cfg.remotes.length >= MAX_REMOTES) throw new Error('at most ' + MAX_REMOTES + ' remotes');
+                        r.id = newRemoteId(); cfg.remotes.push(r);
+                    } else cfg.remotes[at] = r;
+                    save();
+                    return { ok: true, id: r.id };
+                });
+                return true;
+            }
+            if (sub === 'remotes/delete' && post) {
+                handle(req, res, function (b) {
+                    load();
+                    cfg.remotes = cfg.remotes.filter(function (x) { return x.id !== String(b.id || ''); });
+                    save();
+                    return { ok: true };
                 });
                 return true;
             }

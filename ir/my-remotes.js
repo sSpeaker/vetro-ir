@@ -1,0 +1,235 @@
+// "My remotes" for the Shard's page: remotes the user lays out on a grid from the saved codes.
+// Every button sits on grid cells (x, y, w, h), has its own label or symbol, shape and colour, and sends one saved
+// code from the TV or from the Samsung smart remote. Edit mode: click an empty cell to add a button, drag a button
+// to move it, drag its corner to resize it; the grid snaps every move. Plain ES5, runs in the page.
+var MR = (function () {
+    var SHAPES = [['rounded', 'Rounded'], ['square', 'Square'], ['circle', 'Round'], ['pill', 'Pill']];
+    var COLOURS = [['', 'Plain'], ['accent', 'Blue'], ['red', 'Red'], ['green', 'Green'], ['yellow', 'Yellow'], ['purple', 'Purple'], ['gray', 'Grey']];
+    var SYMBOLS = ['', '⏻', '▲', '▼', '◀', '▶', 'OK', '+', '−', '⏯', '⏸', '⏹', '⏪', '⏩',
+        '⏮', '⏭', '⏺', '🔇', '🔈', '🔊', '↩', '⌂', '☰', 'ℹ', '☀', '☾', '⏱', '❄', '💧', '🌀'];
+    var api = null, remotes = [], cur = null, editing = false, sel = null, saveTimer = null, drag = null;
+    function $(i) { return document.getElementById(i); }
+    function esc(s) { return api.esc(s); }
+    function codes() { return api.codes(); }
+    function codeOf(id) { var l = codes(); for (var i = 0; i < l.length; i++) if (l[i].id === id) return l[i]; return null; }
+    function say(t, c) { api.say('mrmsg', t, c); }
+    function opt(list, value) {
+        return list.map(function (o) { return '<option value="' + esc(o[0]) + '"' + (o[0] === value ? ' selected' : '') + '>' + esc(o[1]) + '</option>'; }).join('');
+    }
+    function rows() {
+        var n = 1;
+        (cur ? cur.buttons : []).forEach(function (b) { n = Math.max(n, b.y + b.h); });
+        return Math.min(60, n + (editing ? 2 : 0));
+    }
+    function taken(x, y, w, h, except) {
+        if (x < 0 || y < 0 || x + w > cur.cols || y + h > 60) return true;
+        return cur.buttons.some(function (b) { return b !== except && x < b.x + b.w && b.x < x + w && y < b.y + b.h && b.y < y + h; });
+    }
+    function freeCell() {
+        for (var y = 0; y < 60; y++) for (var x = 0; x < cur.cols; x++) if (!taken(x, y, 1, 1, null)) return { x: x, y: y };
+        return null;
+    }
+    function label(b) {
+        var c = b.code ? codeOf(b.code) : null;
+        return b.glyph || b.label || (c ? c.name : '');
+    }
+    // ---- drawing ----
+    function draw() {
+        var list = $('mrs');
+        list.innerHTML = remotes.length ? remotes.map(function (r) { return '<option value="' + esc(r.id) + '"' + (cur && r.id === cur.id ? ' selected' : '') + '>' + esc(r.name) + '</option>'; }).join('')
+            : '<option value="">No remotes yet</option>';
+        ['mrdel', 'mredit'].forEach(function (k) { $(k).disabled = !cur; });
+        $('mredit').textContent = editing ? 'Done' : 'Edit';
+        $('mredit').className = editing ? 'small primary' : 'small';
+        $('mrtools').style.display = editing && cur ? '' : 'none';
+        if (cur) { $('mrcols').value = cur.cols; $('mrvia').value = cur.via; if (document.activeElement !== $('mrname')) $('mrname').value = cur.name; }
+        var g = $('mrgrid');
+        if (!cur) { g.innerHTML = '<p class="muted">Make a remote: New, then Edit and click a cell to add a button.</p>'; g.className = ''; drawProps(); return; }
+        var n = rows(), h = '';
+        g.className = 'mrgrid' + (editing ? ' mredit' : '');
+        g.style.gridTemplateColumns = 'repeat(' + cur.cols + ', minmax(0, 64px))';
+        g.style.gridTemplateRows = 'repeat(' + n + ', 56px)';
+        if (editing) for (var y = 0; y < n; y++) for (var x = 0; x < cur.cols; x++) {
+            if (!taken(x, y, 1, 1, null)) h += '<div class="mrcell" data-cx="' + x + '" data-cy="' + y + '" style="grid-column:' + (x + 1) + ';grid-row:' + (y + 1) + '" title="Add a button here"></div>';
+        }
+        cur.buttons.forEach(function (b, k) {
+            var c = b.code ? codeOf(b.code) : null, via = b.via || cur.via;
+            h += '<button type="button" class="mrb mr-' + b.shape + (b.color ? ' mrc-' + b.color : '') + (sel === b ? ' mrsel' : '') + (!c ? ' mrnone' : '') + '" data-mb="' + k + '"' +
+                ' style="grid-column:' + (b.x + 1) + ' / span ' + b.w + ';grid-row:' + (b.y + 1) + ' / span ' + b.h + '"' +
+                ' title="' + esc((c ? c.name : 'No code') + (c ? ' · from the ' + (via === 'remote' ? 'smart remote' : 'TV') : '')) + '">' +
+                '<span class="mrl' + (b.glyph ? ' mrg' : '') + '">' + esc(label(b) || '?') + '</span>' + (editing ? '<span class="mrrs" data-rs="' + k + '" title="Drag to resize"></span>' : '') + '</button>';
+        });
+        g.innerHTML = h;
+        drawProps();
+    }
+    function drawProps() {
+        var p = $('mrprops');
+        if (!editing || !sel) { p.innerHTML = editing && cur ? '<p class="note">Click an empty cell to add a button, or a button to change it. Drag a button to move it, its corner to resize it.</p>' : ''; return; }
+        var b = sel, list = [['', '(no code)']].concat(codes().map(function (c) { return [c.id, c.name]; }));
+        p.innerHTML = '<div class="row">' +
+            '<label class="field" style="flex:2 1 200px"><span>Code it sends</span><select id="mpcode">' + opt(list, b.code) + '</select></label>' +
+            '<label class="field" style="flex:1 1 150px"><span>Send from</span><select id="mpvia">' + opt([['', 'Like the remote'], ['tv', 'The TV'], ['remote', 'The smart remote']], b.via) + '</select></label></div>' +
+            '<div class="row"><label class="field" style="flex:2 1 160px"><span>Label (empty: the code’s name)</span><input type="text" id="mplabel" maxlength="24" value="' + esc(b.label) + '"></label>' +
+            '<label class="field" style="flex:1 1 90px"><span>Symbol</span><select id="mpglyph">' + opt(SYMBOLS.map(function (s) { return [s, s || '(none)']; }), b.glyph) + '</select></label>' +
+            '<label class="field" style="flex:1 1 110px"><span>Shape</span><select id="mpshape">' + opt(SHAPES, b.shape) + '</select></label>' +
+            '<label class="field" style="flex:1 1 110px"><span>Colour</span><select id="mpcolor">' + opt(COLOURS, b.color) + '</select></label></div>' +
+            '<div class="row"><span class="note">Cells: ' + b.w + ' × ' + b.h + ' at column ' + (b.x + 1) + ', row ' + (b.y + 1) + '</span>' +
+            '<button type="button" class="small" id="mpdup">Duplicate</button><button type="button" class="small" id="mpdel">Delete button</button></div>';
+        function bind(id, key) { $(id).onchange = $(id).oninput = function () { b[key] = this.value; changed(); }; }
+        bind('mpcode', 'code'); bind('mpvia', 'via'); bind('mplabel', 'label'); bind('mpglyph', 'glyph'); bind('mpshape', 'shape'); bind('mpcolor', 'color');
+        $('mpdel').onclick = function () { cur.buttons.splice(cur.buttons.indexOf(b), 1); sel = null; changed(); };
+        $('mpdup').onclick = function () {
+            var spot = null;
+            for (var y = 0; y < 60 && !spot; y++) for (var x = 0; x + b.w <= cur.cols && !spot; x++) if (!taken(x, y, b.w, b.h, null)) spot = { x: x, y: y };
+            if (!spot) return;
+            var n = JSON.parse(JSON.stringify(b)); n.x = spot.x; n.y = spot.y;
+            cur.buttons.push(n); sel = n; changed();
+        };
+    }
+    // ---- saving ----
+    function changed(now) {
+        var focus = document.activeElement && document.activeElement.id;
+        draw();
+        if (focus && $(focus) && /^mp/.test(focus)) { var el = $(focus); el.focus(); if (el.setSelectionRange && el.value) el.setSelectionRange(el.value.length, el.value.length); }
+        if (saveTimer) clearTimeout(saveTimer);
+        saveTimer = setTimeout(save, now ? 0 : 600);
+    }
+    function save() {
+        saveTimer = null;
+        if (!cur) return;
+        var r = cur;
+        api.post('remotes/save', { remote: r }).then(function (d) {
+            if (d.error) { say(d.error, 'err'); return; }
+            if (!r.id && d.id) r.id = d.id;
+            say('Saved', 'ok');
+        })['catch'](function (e) { say(e.message, 'err'); });
+    }
+    // ---- grid geometry: the cell under a point ----
+    function cellAt(ev) {
+        var g = $('mrgrid').getBoundingClientRect(), cs = getComputedStyle($('mrgrid'));
+        var cols = cs.gridTemplateColumns.split(' '), cw = parseFloat(cols[0]) || 64, gap = parseFloat(cs.columnGap) || 8;
+        var x = Math.floor((ev.clientX - g.left) / (cw + gap)), y = Math.floor((ev.clientY - g.top) / (56 + gap));
+        return { x: Math.max(0, Math.min(cur.cols - 1, x)), y: Math.max(0, Math.min(59, y)) };
+    }
+    function down(ev) {
+        if (!cur) return;
+        var t = ev.target;
+        var rs = t.getAttribute && t.getAttribute('data-rs');
+        while (t && t !== this && !(t.getAttribute && (t.getAttribute('data-mb') !== null || t.getAttribute('data-cx') !== null))) t = t.parentNode;
+        if (!t || t === this) return;
+        if (!editing) {
+            var b0 = cur.buttons[+t.getAttribute('data-mb')];
+            if (b0) press(b0, t);
+            return;
+        }
+        if (t.getAttribute('data-cx') !== null) {           // empty cell: a new 1x1 button there
+            var nb = { x: +t.getAttribute('data-cx'), y: +t.getAttribute('data-cy'), w: 1, h: 1, shape: 'rounded', color: '', label: '', glyph: '', code: '', via: '' };
+            cur.buttons.push(nb); sel = nb; changed(); return;
+        }
+        var b = cur.buttons[+t.getAttribute('data-mb')], start = cellAt(ev);
+        sel = b;
+        drag = { b: b, resize: rs !== null && rs !== undefined, sx: start.x, sy: start.y, ox: b.x, oy: b.y, ow: b.w, oh: b.h, moved: false };
+        ev.preventDefault();
+        try { this.setPointerCapture(ev.pointerId); } catch (e) { /* old browser */ }
+        draw();
+    }
+    function move(ev) {
+        if (!drag) return;
+        var c = cellAt(ev), b = drag.b, dx = c.x - drag.sx, dy = c.y - drag.sy;
+        if (!dx && !dy && !drag.moved) return;
+        drag.moved = true;
+        if (drag.resize) {
+            var w = Math.max(1, drag.ow + dx), h = Math.max(1, Math.min(6, drag.oh + dy));
+            if ((w !== b.w || h !== b.h) && !taken(b.x, b.y, w, h, b)) { b.w = w; b.h = h; draw(); }
+        } else {
+            var x = drag.ox + dx, y = drag.oy + dy;
+            if ((x !== b.x || y !== b.y) && !taken(x, y, b.w, b.h, b)) { b.x = x; b.y = y; draw(); }
+        }
+    }
+    function up() {
+        if (!drag) return;
+        var moved = drag.moved;
+        drag = null;
+        if (moved) changed(true); else draw();
+    }
+    function press(b, el) {
+        var c = b.code ? codeOf(b.code) : null;
+        if (!c) { say('This button has no code: Edit, then pick one', 'err'); return; }
+        var via = b.via || cur.via;
+        el.className += ' mrhit';
+        say((via === 'remote' ? 'Sending from the smart remote: ' : 'Sending: ') + c.name + '…');
+        api.post(via === 'remote' ? 'rc/send' : 'send', { id: c.id }).then(function (r) {
+            say(r.ok ? 'Sent “' + c.name + '”' + (via === 'remote' ? ' from the smart remote' : '') : (r.note || 'Failed'), r.ok ? 'ok' : 'err');
+            api.sent();
+        })['catch'](function (e) { say(e.message, 'err'); });
+        setTimeout(function () { el.className = el.className.replace(' mrhit', ''); }, 250);
+    }
+    // ---- remotes ----
+    function pick(id) {
+        cur = null;
+        remotes.forEach(function (r) { if (r.id === id) cur = r; });
+        if (!cur && remotes.length) cur = remotes[0];
+        sel = null;
+        try { localStorage.setItem('ir-remote', cur ? cur.id : ''); } catch (e) { /* no storage */ }
+        draw();
+    }
+    // the page runs in a sandboxed frame: no prompt() or confirm(), so names are edited in place and a delete
+    // asks for a second click
+    function twice(button, text, act) {
+        if (button.getAttribute('data-sure')) { button.removeAttribute('data-sure'); button.textContent = button.getAttribute('data-was'); act(); return; }
+        button.setAttribute('data-sure', '1'); button.setAttribute('data-was', button.textContent); button.textContent = text;
+        setTimeout(function () { if (button.getAttribute('data-sure')) { button.removeAttribute('data-sure'); button.textContent = button.getAttribute('data-was'); } }, 4000);
+    }
+    function create() {
+        var r = { id: '', name: 'Remote ' + (remotes.length + 1), cols: 4, via: 'tv', buttons: [] };
+        api.post('remotes/save', { remote: r }).then(function (d) {
+            if (d.error) { say(d.error, 'err'); return; }
+            r.id = d.id; remotes.push(r); editing = true; pick(r.id);
+            $('mrname').focus(); $('mrname').select();
+        })['catch'](function (e) { say(e.message, 'err'); });
+    }
+    function fill() {                                     // every saved code not on this remote yet, in free cells
+        var on = {}, added = 0;
+        cur.buttons.forEach(function (b) { if (b.code) on[b.code] = 1; });
+        codes().forEach(function (c) {
+            if (on[c.id]) return;
+            var f = freeCell();
+            if (!f) return;
+            cur.buttons.push({ x: f.x, y: f.y, w: 1, h: 1, shape: 'rounded', color: '', label: '', glyph: '', code: c.id, via: '' });
+            added++;
+        });
+        say(added ? 'Added ' + added + ' buttons' : 'Every saved code is on this remote already');
+        if (added) changed(true);
+    }
+    function init(a) {
+        api = a;
+        var g = $('mrgrid');
+        if (window.PointerEvent) { g.onpointerdown = down; g.onpointermove = move; g.onpointerup = up; g.onpointercancel = up; }
+        else { g.onmousedown = down; document.addEventListener('mousemove', move); document.addEventListener('mouseup', up); }
+        $('mrs').onchange = function () { editing = false; pick(this.value); };
+        $('mrnew').onclick = create;
+        $('mredit').onclick = function () { editing = !editing; sel = null; if (!editing && saveTimer) { clearTimeout(saveTimer); save(); } draw(); };
+        $('mrname').oninput = function () { cur.name = this.value.slice(0, 40) || 'Remote'; var o = $('mrs').options[$('mrs').selectedIndex]; if (o) o.textContent = cur.name; if (saveTimer) clearTimeout(saveTimer); saveTimer = setTimeout(save, 600); };
+        $('mrdel').onclick = function () {
+            twice(this, 'Delete it? Click again', function () {
+                api.post('remotes/delete', { id: cur.id }).then(function () { remotes.splice(remotes.indexOf(cur), 1); editing = false; pick(''); say('Deleted; the codes stay in the library'); });
+            });
+        };
+        $('mrcols').onchange = function () {
+            var n = +this.value, wide = cur.buttons.some(function (b) { return b.x + b.w > n; });
+            if (wide) { say('Move the buttons in the last columns first', 'err'); this.value = cur.cols; return; }
+            cur.cols = n; changed();
+        };
+        $('mrvia').onchange = function () { cur.via = this.value; changed(); };
+        $('mrfill').onclick = fill;
+    }
+    function load(list) {
+        remotes = list || [];
+        var want = null;
+        try { want = localStorage.getItem('ir-remote'); } catch (e) { want = null; }
+        if (cur) want = cur.id;
+        pick(want);
+    }
+    function codesChanged() { if (cur) draw(); }
+    return { init: init, load: load, codesChanged: codesChanged };
+})();
