@@ -1204,7 +1204,7 @@ module.exports = function (ctx) {
             '#g .mrb{border:0;color:var(--keytext);font-weight:600;font-size:14px;background:linear-gradient(180deg,var(--key1),var(--key2));' +
             'box-shadow:inset 0 1px 0 var(--keyhi),0 3px 0 var(--keysh),0 5px 10px var(--keysh);transition:transform .06s,box-shadow .06s;padding:4px 8px}' +
             '#g .mrb.down{transform:translateY(2px);box-shadow:inset 0 1px 0 var(--keyhi),0 1px 0 var(--keysh),0 2px 4px var(--keysh)}' +
-            '#g .mrb .mrg{font-size:26px}#g .mri{width:28px;height:28px}#g .mrsm{font-size:12.5px}' +
+            '#g .mrb .mrg{font-size:26px}#g .mri{width:28px;height:28px}#g .mrsm{font-size:13px;text-overflow:clip;white-space:normal;-webkit-line-clamp:2;max-width:100%}' +
             '#g .mrc-accent{background:linear-gradient(180deg,#2f63e8,#123bb5);color:#fff}#g .mrc-red{background:linear-gradient(180deg,#e0473d,#a32219);color:#fff}' +
             '#g .mrc-green{background:linear-gradient(180deg,#3fae68,#22713d);color:#fff}#g .mrc-yellow{background:linear-gradient(180deg,#f0cb4a,#c39b17);color:#241a00}' +
             '#g .mrc-purple{background:linear-gradient(180deg,#8a6ae0,#5a3aa8);color:#fff}#g .mrc-gray{background:linear-gradient(180deg,#5b606b,#3c4048);color:#fff}' +
@@ -1226,7 +1226,9 @@ module.exports = function (ctx) {
             'var call=++N,sc=document.createElement("script");say((via==="remote"?"Sending from the smart remote: ":"Sending: ")+n+"\\u2026");W[call]=n;' +
             'sc.src=R.id+"/press.js?k="+R.key+"&b="+t.getAttribute("data-k")+"&n="+call;sc.onerror=function(){say("The TV did not answer","err")};sc.onload=function(){sc.parentNode.removeChild(sc)};document.body.appendChild(sc)};' +
             'var N=0,W={};window.irDone=function(k,r){if(r.ok)blink();say(r.ok?W[k]:(r.note||"Failed"),r.ok?"ok":"err")};' +
-            'window.onresize=size;size();draw();</script></body></html>';
+            'function fit(){[].forEach.call(document.querySelectorAll("#g .mrl"),function(e){e.style.fontSize="";var f=parseFloat(getComputedStyle(e).fontSize);' +
+            'while((e.scrollWidth>e.clientWidth+1||e.scrollHeight>e.clientHeight+1)&&f>9){f-=1;e.style.fontSize=f+"px"}})}' +
+            'window.onresize=function(){size();fit()};size();draw();fit();</script></body></html>';
     }
     // Vetro refuses requests from the sandboxed page (Origin "null") on these addresses, so a key press loads a
     // script instead (no Origin header): GET r/<id>/press.js?k=<key>&b=<button>&n=<call>. The key in the page's
@@ -1246,7 +1248,7 @@ module.exports = function (ctx) {
         if (m[2] === '.webmanifest') {
             res.writeHead(200, { 'content-type': 'application/manifest+json', 'cache-control': 'no-store' });
             res.end(JSON.stringify({ name: r.name, short_name: r.name.slice(0, 12), start_url: r.id + '?k=' + r.key, scope: './', display: 'standalone',
-                background_color: '#080f23', theme_color: appColour(r),
+                background_color: '#000000', theme_color: '#000000',   // Android paints its system bars with these
                 icons: [{ src: r.id + '-192.png', sizes: '192x192', type: 'image/png' }, { src: r.id + '-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' }] }));
             return true;
         }
