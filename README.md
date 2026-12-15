@@ -9,6 +9,8 @@ IR receiver and IR emitter:
   shape (rounded, square, round, pill) and colour, sends one saved code, and sends it from the TV or from the smart
   remote (per button, or as the remote says). "Add all saved codes" fills the free cells. `ir/my-remotes.js`,
   `ir/my-remotes.css`; kept in the Shard's config (up to 20 remotes of 150 buttons).
+<img src="docs/phone-remote.png" alt="A remote from My remotes on an Android phone" width="270" align="right">
+
 - **A remote on a phone:** every remote also has its own page, `http://<tv>:8099/plugins/ir/api/r/<id>?k=<key>`
   (shown under the remote in Edit), drawn like a physical remote: a rounded body, raised keys that sink when pressed
   (and a short vibration), an IR window that blinks on every send. Key symbols are SVG drawings (`ir/icons.js`): phones
