@@ -509,12 +509,14 @@ module.exports = function (ctx) {
     // ---- Logitech Harmony archive: brand list cached; a brand's model list and a device are downloaded on demand ----
     var HM = 'https://raw.githubusercontent.com/pickysysadmin/logitech-harmony-ir-archive/main';
     var hmBrands = null, hmModels = {}, hmDone = {};
-    // Device types (ir/harmony-types.js, built from the archive's catalog): sorted ids with one type byte each, and
-    // per brand (in the order of the archive's brand index) the types it has.
-    var hmT = null;
+    // Device types (the data pack harmony-types, built from the archive's catalog by tools/build-harmony-types.py):
+    // sorted ids with one type byte each, and per brand (in the order of the archive's brand index) the types it has.
+    // Until the data packs are in, Harmony has no categories.
+    var hmT = null, HM_NONE = { names: {}, ids: [], kinds: [], counts: {}, brandCount: -1, brandHash: 0, brandTypes: [] };
     function hmTypes() {
         if (hmT) return hmT;
-        var src = require('./harmony-types.js'), zlib = require('zlib');
+        var src;
+        try { src = JSON.parse(fs.readFileSync(DATA + '/harmony-types.json', 'utf8')); } catch (e) { return HM_NONE; }
         var ids = zlib.gunzipSync(buf(src.ids, 'base64')), kinds = zlib.gunzipSync(buf(src.kinds, 'base64'));
         var list = [], at = 0, v = 0, shift = 0, last = 0;
         for (var i = 0; i < ids.length; i++) {
@@ -712,7 +714,7 @@ module.exports = function (ctx) {
         });
         chain.then(function () {
             packs.state = 'ready'; packs.current = '';
-            hmCat.rows = null; codeRefs = null; xiIdx = null;
+            hmCat.rows = null; codeRefs = null; xiIdx = null; hmT = null;
             try { fs.unlinkSync(XI_INDEX); } catch (e) { /* rebuilt on use */ }
         }, function (e) { packs.state = 'error'; packs.note = e.message; });
     }

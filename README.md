@@ -48,7 +48,7 @@ IR receiver and IR emitter:
 
 ## Data packs
 
-Three indexes are built off the TV and published in [`data/`](data) of this repository; the TV downloads them once,
+Four indexes are built off the TV and published in [`data/`](data) of this repository; the TV downloads them once,
 when the Shard starts (or from the page), checks the SHA-256 that `ir/data-packs.json` pins, unpacks them and keeps
 them across updates. A new Shard version that pins other files downloads only what changed. About 10 MB:
 
@@ -56,6 +56,7 @@ them across updates. A new Shard version that pins other files downloads only wh
 | --- | --- | --- |
 | `harmony-catalog-*.tsv.gz` | every Harmony device: id, type, brand, model, for the search without a brand | `tools/build-harmony-catalog.cjs` from the archive's release `catalog_raw.jsonl.gz` |
 | `xiaomi-*.jsonl.gz` | the Xiaomi code sets: type, brand, set id, carrier and every key's timings | `tools/build-xiaomi-pack.cjs` from ysard's `database_dump.tar.xz` (v2.1): each code is base64 + AES-256-ECB + gzip in Xiaomi's database |
+| `harmony-types-*.json.gz` | the device type of every Harmony device and the types of each brand, for browsing by category | `tools/build-harmony-types.py` from the same `catalog_raw.jsonl.gz` |
 | `code-index-*.tsv.gz`, `code-refs-*.tsv.gz` | protocol + device code -> the code sets, files and devices that use it, for Find | `tools/build-code-index.cjs` |
 
 The code index decodes every code of the four databases with the Shard's own decoder (`ir/irp-decode.js`), so a key
@@ -68,7 +69,8 @@ curl -sL https://codeload.github.com/pickysysadmin/logitech-harmony-ir-archive/t
 node tools/build-harmony-catalog.cjs catalog_raw.jsonl.gz hm-catalog.tsv
 node tools/build-xiaomi-pack.cjs database_dump xiaomi.jsonl
 node tools/build-code-index.cjs hm Flipper-IRDB irdb out xiaomi.jsonl
-sh tools/make-data-packs.sh hm-catalog.tsv xiaomi.jsonl out <tag>   # writes data/*.gz and ir/data-packs.json
+python3 tools/build-harmony-types.py catalog_raw.jsonl.gz types.json index.json harmony-types.json
+sh tools/make-data-packs.sh hm-catalog.tsv xiaomi.jsonl out <tag> harmony-types.json   # writes data/*.gz and ir/data-packs.json
 ```
 
 Everything else is downloaded when it is needed and cached in the data folder: the Flipper-IRDB and irdb file lists,
@@ -126,11 +128,11 @@ values). 300 random noise frames decoded as nothing.
 The page browses one database at a time: pick Logitech Harmony, Flipper-IRDB, irdb or Xiaomi, a category (all but
 irdb), then a brand; the brand's devices are listed and a model filter narrows them.
 
-Harmony's device index has no device type, so `ir/harmony-types.js` carries it: built by
+Harmony's device index has no device type, so the data pack `harmony-types-*.json.gz` carries it: built by
 `tools/build-harmony-types.py` from the archive's release asset `catalog_raw.jsonl.gz` (every device's type, gzip
-compressed: 226 KB of the Shard's 512 KB limit) plus the list of types each brand has, in the order of the archive's
-brand index (checked by a hash of the names, so a changed index turns the brand filter off instead of misleading).
-Harmony has 40 device types; soundbars are "Amplifier or soundbar".
+compressed) plus the list of types each brand has, in the order of the archive's brand index (checked by a hash of the
+names, so a changed index turns the brand filter off instead of misleading). Until the data packs are in, Harmony has
+no categories. Harmony has 40 device types; soundbars are "Amplifier or soundbar".
 
 Harmony: the Shard keeps the brand list (300 KB); a brand's model list and a device with its code set are downloaded
 from GitHub when needed and cached. Every command has a Pronto code; one that decodes to an IRP protocol the TV can
@@ -175,7 +177,6 @@ information on how to contribute to the database, see https://github.com/probono
 | `ir/flipper.js` | Flipper `.ir` files -> codes. |
 | `ir/irdb.js` | irdb CSV code sets -> codes. |
 | `ir/remote-ui.js`, `ir/remote-ui.css` | The virtual remote, put into the page as it is served. |
-| `ir/harmony-types.js`, `tools/build-harmony-types.py` | Device type of every Harmony device, per-brand types. |
 | `ir/zipir.js` | ZipIR code sets and Bluetooth packets for the smart remote. |
 | `ir/data-packs.json` | The data packs: file, size, SHA-256. |
 | `tools/build-irp.py` | Builds `ir/irp-protocols.js` from `irp-src/IrpProtocols.xml`. |

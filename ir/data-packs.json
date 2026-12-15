@@ -28,6 +28,13 @@
    "sha256": "70c7ccd3349bfc18cbd8d36ffd79ea30e68907e90774e5ea9065edb0aa79b1d4",
    "bytes": 1089983,
    "out": "code-refs.tsv"
+  },
+  {
+   "name": "Harmony device types",
+   "file": "harmony-types-2026-12-11.json.gz",
+   "sha256": "caa09bb61c7dd7885bd39852de9a8b71c370505f289f1ffba311e5ec7b79a766",
+   "bytes": 171018,
+   "out": "harmony-types.json"
   }
  ]
 }
