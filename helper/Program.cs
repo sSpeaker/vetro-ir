@@ -1,7 +1,5 @@
 // irtool: raw infrared on Samsung TVs that have the SoC IR blaster (/dev/lirc0) and IR sniffer (/dev/lirc1).
 //   irtool send <carrierHz> <duty%> <us,us,...>  pulse,space,pulse,... in microseconds; sent through /dev/lirc0
-//   irtool learn <seconds>                       waits for one IR frame, prints "frame us,us,..." or "timeout"
-//   irtool catalog <in.jsonl.gz> <out.tsv>       the Harmony catalogue -> a model search index (see Catalog)
 //   irtool monitor <dir>                         while <dir>/monitor.on was touched in the last 20 s: every frame
 //                                                goes to <dir>/rx.log as "<unix ms> us,us,...", a heartbeat to
 //                                                <dir>/monitor.beat every 2 s
@@ -64,7 +62,7 @@ static unsafe class P
         return 0;
     }
 
-    // ---- the reader shared by learn and monitor ----
+    // ---- the reader of the IR sniffer (monitor) ----
     static readonly List<uint> frame = new List<uint>();
     static bool started;                                         // true once the line was quiet: the next value starts a frame
     static Action<List<uint>> onFrame;
@@ -109,22 +107,6 @@ static unsafe class P
         }
     }
 
-    static int Learn(string[] a)
-    {
-        int seconds;
-        if (a.Length < 2 || !int.TryParse(a[1], out seconds) || seconds < 1 || seconds > 30) return Fail("usage: learn <1..30 seconds>");
-        int fd = open("/dev/lirc1", O_RDONLY | O_NONBLOCK);
-        if (fd < 0) return Fail("open /dev/lirc1 errno " + Marshal.GetLastWin32Error());
-        List<uint> got = null;
-        onFrame = f => { if (got == null) got = new List<uint>(f); };
-        var sw = Stopwatch.StartNew();
-        Console.WriteLine("listening"); Console.Out.Flush();
-        try { Run(fd, () => got != null || sw.ElapsedMilliseconds > seconds * 1000L, null); }
-        finally { close(fd); }
-        Console.WriteLine(got != null ? "frame " + string.Join(",", got) : "timeout");
-        return got != null ? 0 : 3;
-    }
-
     static int Monitor(string[] a)
     {
         if (a.Length < 2 || !Directory.Exists(a[1])) return Fail("usage: monitor <dir>");
@@ -154,64 +136,11 @@ static unsafe class P
         return 0;
     }
 
-    // catalog <catalog_raw.jsonl.gz> <out.tsv>: the Logitech Harmony archive's catalogue (one JSON object per device per
-    // line, 375 MB unpacked) -> "id<TAB>type<TAB>brand<TAB>model" lines, streamed, for the Shard's model search.
-
-
-    // ---- Samsung smart remote over Bluetooth (the universal-remote path of the TV's mbr-daemon) ----
-    // send_mbr_data prepends 0x22 (code set upload), send_mbr_cmd prepends 0x20 (transmit from a slot).
-    [DllImport("libbluetooth-api.so.1")] static extern int bluetooth_product_hid_get_smart_rc_address(byte* addr);
-    [DllImport("libbluetooth-api.so.1")] static extern int bluetooth_product_hid_send_mbr_data(byte* addr, byte* data, uint len);
-    [DllImport("libbluetooth-api.so.1")] static extern int bluetooth_product_hid_send_mbr_cmd(byte* addr, byte* data, uint len);
-    [DllImport("libbluetooth-api.so.1")] static extern int bluetooth_product_hid_get_smart_rc_connection_status(int* connected);
-    static byte[] Hex(string h)
-    {
-        h = h.Replace(" ", "").Replace(":", "");
-        var b = new byte[h.Length / 2];
-        for (int i = 0; i < b.Length; i++) b[i] = Convert.ToByte(h.Substring(i * 2, 2), 16);
-        return b;
-    }
-    static int Rc(string[] a)
-    {
-        var addr = new byte[64];
-        int r;
-        fixed (byte* p = addr) r = bluetooth_product_hid_get_smart_rc_address(p);
-        if (r != 0) return Fail("remote address: error " + r);
-        // the service answers with the text "F8:4E:58:..."; the send calls take the 6 address bytes
-        var text = System.Text.Encoding.ASCII.GetString(addr, 0, 17);
-        var bin = Hex(text);
-        Array.Clear(addr, 0, addr.Length); Array.Copy(bin, addr, 6);
-        Console.WriteLine("addr " + text);
-        int conn = -1;
-        r = bluetooth_product_hid_get_smart_rc_connection_status(&conn);
-        Console.WriteLine("connected " + conn + " (status " + r + ")");
-        if (a[1] == "wait")                                   // the remote connects only after a key press
-        {
-            var until = DateTime.UtcNow.AddSeconds(240);
-            while (conn != 1 && DateTime.UtcNow < until) { usleep(150000); bluetooth_product_hid_get_smart_rc_connection_status(&conn); }
-            Console.WriteLine("connected " + conn);
-            if (conn != 1) return Fail("the remote did not connect");
-            usleep(300000);
-        }
-        for (int i = 2; i + 1 < a.Length; i += 2)              // pairs: data|cmd <hex>
-        {
-            var d = Hex(a[i + 1]);
-            fixed (byte* p = addr) fixed (byte* q = d)
-                r = a[i] == "data" ? bluetooth_product_hid_send_mbr_data(p, q, (uint)d.Length) : bluetooth_product_hid_send_mbr_cmd(p, q, (uint)d.Length);
-            Console.WriteLine(a[i] + " " + a[i + 1] + " -> " + r);
-            if (r != 0) return 1;
-            usleep(30000);
-        }
-        return 0;
-    }
-
     static int Main(string[] a)
     {
         if (RuntimeInformation.ProcessArchitecture != Architecture.Arm) return Fail("32-bit ARM TV only");
         if (a.Length > 0 && a[0] == "send") return Send(a);
-        if (a.Length > 0 && a[0] == "learn") return Learn(a);
         if (a.Length > 0 && a[0] == "monitor") return Monitor(a);
-        if (a.Length > 1 && a[0] == "rc") return Rc(a);
-        return Fail("usage: send | learn | monitor | rc info [data|cmd <hex>]...");
+        return Fail("usage: send | monitor");
     }
 }

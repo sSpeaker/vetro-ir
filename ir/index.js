@@ -1,7 +1,7 @@
 'use strict';
 // Vetro Shard "IR remote": a code library, a live IR log and a sender, all on the TV's own IR hardware.
 // - Receive: the TV's IR sniffer (/dev/lirc1). While the Shard's page is open, a .NET helper (irtool.dll, source in
-//   helper/Program.cs) runs as root in its own systemd unit and appends every frame to rx.log; this file reads it.
+//   helpers/ir/Program.cs of the Vetro catalog, helper/Program.cs of github.com/sSpeaker/vetro-ir) runs as root in its own systemd unit and appends every frame to rx.log; this file reads it.
 // - Send: the TV's IR emitter (/dev/lirc0) through the same helper, with any carrier frequency.
 // - Optionally an IR sniffer on the network (github.com/sSpeaker/ugreen-switch-cec) adds what it hears to the log.
 // Codes are a protocol and value (protocols.js, IRremoteESP8266 conventions) or raw timings with a carrier.
@@ -20,7 +20,7 @@ var path = require('path');
 var crypto = require('crypto');
 var zlib = require('zlib');
 // SHA-256 of irtool.dll, rebuilt from helper/Program.cs (in the catalog: scripts/build-ir-helper.cjs --check)
-var IRTOOL_SHA256 = 'c65a79c9bf6491529e49317d52a0a60bde0f7a3ceaa10a98624133e660dec8d3';
+var IRTOOL_SHA256 = '07622a28ae1ee61ad1f6d59adde0bbcda11d6b2d371525da05f6f1db7bd787dc';
 // The virtual remote (ir/remote-ui.js, .css) and My remotes (ir/my-remotes.js, .css) are written as ordinary files
 // and put into the page as it is served.
 function asset(name) { try { return fs.readFileSync(path.join(__dirname, name), 'utf8'); } catch (e) { return ''; } }
@@ -149,6 +149,7 @@ module.exports = function (ctx) {
         cfg.codes = list;
         cfg.sniffer = snifferAddress(c.sniffer) || '';
         cfg.remotes = (Array.isArray(c.remotes) ? c.remotes : []).map(cleanRemote).filter(Boolean).slice(0, MAX_REMOTES);
+        cfg.card = cleanCard(c.card);
         var keyless = cfg.remotes.filter(function (r) { return !r.key; });
         if (keyless.length) { keyless.forEach(function (r) { r.key = crypto.randomBytes(10).toString('hex'); }); c.remotes = cfg.remotes; ctx.config.set(c); }
     }
@@ -156,9 +157,21 @@ module.exports = function (ctx) {
     function save() {
         rev++;
         var c = ctx.config.get() || {};
-        c.codes = cfg.codes; c.sniffer = cfg.sniffer; c.remotes = cfg.remotes;
+        c.codes = cfg.codes; c.sniffer = cfg.sniffer; c.remotes = cfg.remotes; c.card = cfg.card;
         ctx.config.set(c);
     }
+    // ---- the Control center card: only the codes the user put on it (at most 7), in their order ----
+    var CARD_MAX = 7;
+    function cleanCard(list) {
+        var out = [];
+        (Array.isArray(list) ? list : []).forEach(function (id) {
+            id = String(id || '');
+            if (/^[a-z0-9]{1,12}$/.test(id) && out.indexOf(id) < 0 && out.length < CARD_MAX && find(id)) out.push(id);
+        });
+        return out;
+    }
+    function cardCodes() { return cfg.card.map(find).filter(Boolean); }
+
     // ---- my remotes: buttons on a grid, each sending one saved code ----
     var MAX_REMOTES = 20, MAX_BUTTONS = 150, SHAPES = ['rounded', 'square', 'circle', 'pill'],
         COLOURS = ['', 'accent', 'red', 'green', 'yellow', 'purple', 'gray'], VIAS = ['', 'tv', 'remote'];
@@ -400,6 +413,7 @@ module.exports = function (ctx) {
         return new Promise(function (resolve, reject) {
             var done = false;
             function fail(msg) { if (!done) { done = true; reject(new Error(msg)); } }
+            if (!allowed(url)) return fail('refused to fetch ' + String(url).slice(0, 80));
             var req = https.get(url, { headers: { 'User-Agent': 'vetro-ir-shard', Accept: 'application/vnd.github+json' } }, function (res) {
                 if (res.statusCode !== 200) { res.resume(); return fail('GitHub answered ' + res.statusCode); }
                 var chunks = [], size = 0;
@@ -637,20 +651,23 @@ module.exports = function (ctx) {
 
     // ---- data packs ----
     // Indexes built off the TV (tools/make-data-packs.sh) and published with the Shard: the Harmony model list, the
-    // Xiaomi code sets and the "which devices send this code" index. The TV downloads them once (on start, or from
-    // the page), checks each SHA-256 pinned in data-packs.json, unpacks them into the data folder and keeps them
+    // Xiaomi code sets and the "which devices send this code" index. The TV downloads them when the user presses
+    // Download on the page, checks each SHA-256 pinned in data-packs.json, unpacks them into the data folder and keeps them
     // across updates. A new Shard version that pins other files downloads only what changed.
     var PACKS = require('./data-packs.json');
     var CAT_TSV = DATA + '/hm-catalog.tsv', XI_FILE = DATA + '/xiaomi.jsonl', XI_INDEX = DATA + '/xiaomi-index.json';
     var hmCat = { rows: null };
-    var packs = { state: null, note: '', got: 0, total: 0, current: '' }, packTimer = null, packReq = null;
-    function packBase() {
-        var b = (ctx.config.get() || {}).dataBase;   // a LAN mirror for testing: http://<private address>:<port>/
-        return typeof b === 'string' && /^http:\/\/(192\.168|10\.|172\.(1[6-9]|2\d|3[01]))[\d.]*(:\d+)?\/$/.test(b) ? b : PACKS.base;
+    var packs = { state: null, note: '', got: 0, total: 0, current: '' }, packReq = null;
+    // Every download goes to one of these, over https: the README names them. A redirect elsewhere is refused.
+    var HOSTS = ['raw.githubusercontent.com', 'api.github.com'];
+    function allowed(url) {
+        var m = /^https:\/\/([^\/:?#]+)(:443)?\//.exec(String(url));
+        return !!m && HOSTS.indexOf(m[1].toLowerCase()) >= 0;
     }
     function download(url, file, hops) {
         return new Promise(function (resolve, reject) {
-            var req = packReq = (url.indexOf('https:') === 0 ? https : http).get(url, { headers: { 'User-Agent': 'vetro-ir-shard' } }, function (res) {
+            if (!allowed(url)) return reject(new Error('refused to download from ' + String(url).slice(0, 80)));
+            var req = packReq = https.get(url, { headers: { 'User-Agent': 'vetro-ir-shard' } }, function (res) {
                 if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && (hops || 0) < 5) {
                     res.resume();
                     return download(res.headers.location, file, (hops || 0) + 1).then(resolve, reject);
@@ -701,7 +718,7 @@ module.exports = function (ctx) {
             chain = chain.then(function () {
                 var tmp = DATA + '/' + p.out + '.download', part = DATA + '/' + p.out + '.part';
                 packs.current = p.name;
-                return download(packBase() + p.file, tmp).then(function () { return sha256File(tmp); }).then(function (sum) {
+                return download(PACKS.base + p.file, tmp).then(function () { return sha256File(tmp); }).then(function (sum) {
                     if (sum !== p.sha256) throw new Error(p.file + ' does not match its checksum');
                     return gunzipTo(tmp, part);
                 }).then(function () {
@@ -1303,7 +1320,7 @@ module.exports = function (ctx) {
         '<div class="wide"><div id="mrgrid"></div></div><div id="mrprops"></div><p id="mrmsg" class="msg" aria-live="polite"></p><p id="mrapp" class="note"></p></div>' +
 
         '<div class="panel"><h2>Codes</h2>' +
-        '<p class="note">Send goes out of the TV\'s own IR emitter, so the device has to see the TV. The Control center card "IR remote" lists the first seven codes. ' +
+        '<p class="note">Send goes out of the TV\'s own IR emitter, so the device has to see the TV. The Control center card "IR remote" shows the codes ticked under Card (up to seven); OK on a row sends that code from the TV. ' +
         'From another device: <span class="mono">POST send?name=&lt;name&gt;</span> on this Shard\'s address. ' +
         'Remote sends the code from the Samsung smart remote instead (its universal-remote memory, loaded over Bluetooth when the codes change): it reaches devices the TV cannot see. The remote listens only for a few seconds after a key press: press any key on it first. <span class="mono">POST rc/send?name=</span></p>' +
         '<div class="wide"><table id="tb"><tr><td class="muted">Loading&hellip;</td></tr></table></div><p id="tmsg" class="msg" aria-live="polite"></p></div>' +
@@ -1370,8 +1387,8 @@ module.exports = function (ctx) {
         'function iinfo(n){for(var i=0;i<IP.length;i++)if(IP[i].name===n)return IP[i];return null}' +
         'function codeText(c){if(c.proto==="IRP")return c.irp+" "+ptext(c.params);return c.proto==="RAW"?"raw, "+c.raw.length+" values":c.proto+" "+c.value+(pinfo(c.proto)&&pinfo(c.proto).bits.length>1?" ("+c.bits+" bits)":"")}' +
         // library
-        'function drawCodes(){var h="<tr><th>Name</th><th>Code</th><th>Carrier</th><th>Times</th><th></th></tr>";' +
-        'C.codes.forEach(function(c,k){h+="<tr><td>"+esc(c.name)+"</td><td class=mono>"+esc(codeText(c))+"</td><td>"+kHz(c.hz)+"</td><td>"+c.times+"</td>"+' +
+        'function drawCodes(){var card=C.card||[],h="<tr><th title=\\"On the Control center card (up to 7)\\">Card</th><th>Name</th><th>Code</th><th>Carrier</th><th>Times</th><th></th></tr>";' +
+        'C.codes.forEach(function(c,k){var on=card.indexOf(c.id)>=0;h+="<tr><td><input type=checkbox data-cc="+k+(on?" checked":"")+(!on&&card.length>=7?" disabled":"")+" aria-label=\\"On the Control center card\\"></td><td>"+esc(c.name)+"</td><td class=mono>"+esc(codeText(c))+"</td><td>"+kHz(c.hz)+"</td><td>"+c.times+"</td>"+' +
         '"<td><button class=small data-u="+k+(k?"":" disabled")+" aria-label=Up>\\u2191</button> <button class=small data-d="+k+(k<C.codes.length-1?"":" disabled")+" aria-label=Down>\\u2193</button> "+' +
         '"<button class=\\"small primary\\" data-s="+k+">Send</button> <button class=small data-r="+k+" title=\\"Send from the Samsung smart remote\\">Remote</button> <button class=small data-e="+k+">Edit</button> <button class=small data-x="+k+">Delete</button></td></tr>"});' +
         'if(!C.codes.length)h="<tr><td class=muted>No codes yet. Learn one, take one from the log, or type one below.</td></tr>";$("tb").innerHTML=h;if(window.MR)MR.codesChanged()}' +
@@ -1403,6 +1420,8 @@ module.exports = function (ctx) {
         'function setEdit(k){editing=k==null?null:C.codes[k].id;$("fh").textContent=editing?"Edit \\u201c"+C.codes[k].name+"\\u201d":"Send or save a code";$("new").style.display=editing?"":"none";$("save").textContent=editing?"Save changes":"Save"}' +
         'function move(k,by){var t=C.codes[k];C.codes[k]=C.codes[k+by];C.codes[k+by]=t;drawCodes();post("codes/order",{ids:C.codes.map(function(c){return c.id})}).then(function(c){C.codes=c.codes;drawCodes()})}' +
         '$("tb").onclick=function(e){var a=e.target.getAttribute.bind(e.target),k;' +
+        'if((k=a("data-cc"))!==null){var id=C.codes[+k].id,l=(C.card||[]).filter(function(x){return x!==id});if(e.target.checked)l.push(id);post("codes/card",{ids:l}).then(function(r){C.card=r.card;drawCodes();say("tmsg",r.card.length+" of 7 codes on the Control center card","ok")});return}' +
+        '' +
         'if((k=a("data-u"))!==null)return move(+k,-1);if((k=a("data-d"))!==null)return move(+k,1);' +
         'if((k=a("data-r"))!==null){say("tmsg","Sending from the remote\\u2026");post("rc/send",{id:C.codes[+k].id}).then(function(r){say("tmsg",r.ok?"The remote sent \\u201c"+C.codes[+k].name+"\\u201d"+(r.loaded?" (codes loaded into the remote first)":""):(r.note||"Failed"),r.ok?"ok":"err");poll()});return}' +
         'if((k=a("data-s"))!==null){say("tmsg","Sending\\u2026");post("send",{id:C.codes[+k].id}).then(function(r){say("tmsg",r.ok?"Sent \\u201c"+C.codes[+k].name+"\\u201d":(r.note||"Failed"),r.ok?"ok":"err");poll()});return}' +
@@ -1531,7 +1550,7 @@ module.exports = function (ctx) {
         }
         return checkCode(x);
     }
-    function publicCfg() { return { codes: cfg.codes, sniffer: cfg.sniffer, remotes: cfg.remotes, protocols: ir.info(), irp: irpInfo() }; }
+    function publicCfg() { return { codes: cfg.codes, sniffer: cfg.sniffer, remotes: cfg.remotes, card: cfg.card, protocols: ir.info(), irp: irpInfo() }; }
     function handle(req, res, fn) {
         readJson(req).then(fn).then(function (r) { json(res, r); }, function (e) { json(res, { ok: false, error: e.message, note: e.message }, 400); });
     }
@@ -1539,16 +1558,19 @@ module.exports = function (ctx) {
     load();
 
     return {
-        start: function () { load(); try { unpack(); } catch (e) { /* reported when the page starts the receiver */ } packTimer = setTimeout(function () { packTimer = null; catBuild(); }, 5000); },
-        stop: function () { stopListening(); if (packTimer) { clearTimeout(packTimer); packTimer = null; } if (packReq) { packReq.abort(); packReq = null; } },
+        start: function () { load(); try { unpack(); } catch (e) { /* reported when the page starts the receiver */ } },
+        stop: function () { stopListening(); if (packReq) { packReq.abort(); packReq = null; } },
         status: function () { load(); return { codes: cfg.codes.length, receiver: receiverState().state }; },
         card: function () {
             load();
-            if (!cfg.codes.length) return { title: 'IR remote', rows: [{ id: 'none', label: 'No codes yet', value: '' }], note: 'Add codes in the IR remote tab of the Vetro dashboard' };
-            return { title: 'IR remote', rows: cfg.codes.slice(0, 7).map(function (c) { return { id: c.id, label: c.name, value: 'Send' }; }) };
+            var on = cardCodes();
+            if (!on.length) return { title: 'IR remote', rows: [{ id: 'none', label: 'No codes on this card', value: '' }], note: 'Tick Card next to up to seven codes in the IR remote tab of the Vetro dashboard' };
+            return { title: 'IR remote', rows: on.map(function (c) { return { id: c.id, label: c.name, value: 'Send' }; }) };
         },
         cardSelect: function (rowId) {
-            if (rowId === 'none') return Promise.resolve({ ok: true });
+            load();
+            // only a code the user put on the card
+            if (cfg.card.indexOf(String(rowId)) < 0) return Promise.resolve({ ok: true });
             return send({ id: rowId });
         },
         // GET ui | GET config | POST config {sniffer} | GET log?from=N[&listen=0] | POST log/stop
@@ -1710,6 +1732,10 @@ module.exports = function (ctx) {
                     save();
                     return { ok: true };
                 });
+                return true;
+            }
+            if (sub === 'codes/card' && post) {
+                handle(req, res, function (b) { load(); cfg.card = cleanCard(b.ids); save(); return { ok: true, card: cfg.card }; });
                 return true;
             }
             if (sub === 'codes/order' && post) {

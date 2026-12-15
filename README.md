@@ -19,9 +19,11 @@ IR receiver and IR emitter:
   draws in the remote's colour) and opens full screen on iOS; on Android it is a shortcut unless the page is served
   over HTTPS. Vetro sandboxes every Shard page and refuses requests from it (origin "null") on these addresses, so a
   key loads `r/<id>/press.js?k=<key>&b=<key index>` as a script (no Origin header); `k` is the remote's secret (20 hex
-  digits, made when the remote is saved), so another web page cannot press its keys.
+  digits, made when the remote is saved), so another web page cannot press its keys. Over plain `http://` the address,
+  and so the key, crosses the home network in clear text; behind an HTTPS proxy it does not.
 - **Codes:** a library of named codes (protocol and value, or raw timings) with carrier and repeat count; send,
-  edit, reorder, delete. The Control center card "IR remote" lists the first seven.
+  edit, reorder, delete. The Control center card "IR remote" shows only the codes ticked under Card (up to seven,
+  none at first); OK on a row sends that code from the TV, once.
 - **Send or save a code:** a protocol and hex value, raw timings in microseconds (signs and commas are fine) or Pronto
   hex, with any carrier from 20 to 60 kHz. *Learn* takes the next code the TV hears.
 - **IR log:** while the page is open, everything the TV's IR receiver hears, what the TV sends and, optionally, what an
@@ -82,9 +84,18 @@ the Harmony brand list, a brand's models and an opened device with its code set.
 because Vetro replaces the Shard folder on every update and keeps only `config.json` (it skips folders starting with
 a dot when it looks for Shards).
 
-**Network:** HTTPS GET only, nothing about the user or the TV is sent: `raw.githubusercontent.com` (this repository's
-`data/`, the Harmony archive, Flipper-IRDB, irdb), `api.github.com` (the Flipper-IRDB and irdb file lists),
-`github.com` (redirects of the above). Optionally an IR sniffer on the local network that you enter on the page.
+**Network:** HTTPS GET only, to `raw.githubusercontent.com` (this repository's `data/`, the Harmony archive,
+Flipper-IRDB, irdb) and `api.github.com` (the Flipper-IRDB file list) and nowhere else: every address is checked before
+the Shard connects, and redirects are not followed. Nothing about the user or the TV is sent. The data packs are
+downloaded only when the user presses Download on the page. Optionally an IR sniffer on the local network that you
+enter on the page (plain http).
+
+**Availability and terms of the data packs:** they live in this repository; if it is gone, Download fails and the rest
+of the Shard keeps working. The Harmony archive is CC0 by its author, but its data was captured from Logitech's service
+and Logitech gave no licence; Flipper-IRDB and irdb appear in the code index only as file paths and decoded codes
+(irdb with its maintainer's agreement, probonopd/irdb#268); the Xiaomi codes are Xiaomi's, decrypted by
+ysard/mi_remote_database (AGPL-3.0), published for interoperability without a licence from Xiaomi, and the pack is
+removed if Xiaomi asks.
 
 ## Sending from the smart remote
 
@@ -173,7 +184,7 @@ information on how to contribute to the database, see https://github.com/probono
 | --- | --- |
 | `/dev/lirc0` (driver `sdp-mcirb`) | IR emitter. Standard LIRC: carrier, duty cycle, `write` of u32 microsecond values. |
 | `/dev/lirc1` (driver `sdp-mcirs`) | IR sniffer. `read` returns a count of u32 microsecond values; `EPERM` means nothing yet. |
-| `helper/Program.cs` -> `irtool.dll` | `send`, `learn`, `monitor` (and `rc`, a test tool for the remote); runs as root with the TV's own `dotnet`. Embedded gzip + base64 (`irtool.dll.gz.b64`), its SHA-256 pinned in `ir/index.js` (`IRTOOL_SHA256`); built with .NET SDK 8.0.100 (`helper/global.json`) so the Vetro catalog can rebuild it byte for byte. |
+| `helper/Program.cs` -> `irtool.dll` | `send`, `monitor`; only libc, only `/dev/lirc0`, `/dev/lirc1` and the Shard's folder; runs as root with the TV's own `dotnet`. Embedded gzip + base64 (`irtool.dll.gz.b64`), its SHA-256 pinned in `ir/index.js` (`IRTOOL_SHA256`); built with .NET SDK 8.0.100 (`helper/global.json`) so the Vetro catalog can rebuild it byte for byte. |
 | `ir/index.js` | Library (Shard config), log, page, card, HTTP routes. |
 | `ir/irp.js`, `ir/irp-decode.js` | IRP engine: parse, render, decode. |
 | `ir/flipper.js` | Flipper `.ir` files -> codes. |
