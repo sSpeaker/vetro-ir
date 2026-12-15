@@ -9,6 +9,8 @@
 //   always says ready. Values are lost unless it is read again at once, so the reader sleeps 2 ms while the line is
 //   quiet (a frame starts with a long header) and reads without pausing from the first value until 60 ms of quiet.
 //   Measured: 5 of 5 frames complete, about 6 % of one core while quiet. Only one reader gets complete frames.
+// Measured on a Q80A (Tizen 6): the same padding is right, but lirc1 delivers the LAST MARK of a transmission only
+// with the next reception, so a frame arrives ending on its last space (see End).
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -78,9 +80,30 @@ static unsafe class P
     }
     static void End()
     {
-        if (frame.Count % 2 == 0 && frame.Count > 0) frame.RemoveAt(frame.Count - 1);
+        if (frame.Count % 2 == 0 && frame.Count > 0)
+        {
+            uint mark = PendingMark();
+            if (mark > 0) frame.Add(mark);                       // the closing mark has not been delivered yet
+            else frame.RemoveAt(frame.Count - 1);                // a trailing gap carries nothing
+        }
         if (frame.Count >= MinValues && onFrame != null) onFrame(frame);
         frame.Clear();
+    }
+
+    // A frame with an even count ends on a space. If that space is an ordinary data space (not longer than the frame's
+    // other data spaces, plus jitter), the mark after it is still in the driver: returns the frame's median mark to
+    // close it with. Returns 0 for a trailing gap, or a frame too short to tell.
+    static uint PendingMark()
+    {
+        int n = frame.Count;
+        if (n < 6) return 0;
+        uint longest = 0;
+        var marks = new List<uint>();
+        for (int i = 3; i < n - 1; i += 2) if (frame[i] > longest) longest = frame[i];
+        if (frame[n - 1] > longest + longest / 4) return 0;
+        for (int i = 2; i < n; i += 2) marks.Add(frame[i]);      // without the header mark
+        marks.Sort();
+        return marks[marks.Count / 2];
     }
 
     // Reads until stop() says so. tick() runs about every 2 s while the line is quiet.

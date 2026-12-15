@@ -20,7 +20,7 @@ var path = require('path');
 var crypto = require('crypto');
 var zlib = require('zlib');
 // SHA-256 of irtool.dll, rebuilt from helper/Program.cs (in the catalog: scripts/build-ir-helper.cjs --check)
-var IRTOOL_SHA256 = '07622a28ae1ee61ad1f6d59adde0bbcda11d6b2d371525da05f6f1db7bd787dc';
+var IRTOOL_SHA256 = '038fc2fb6613153bb9bf627196c5f6586e117a497b7faede572995158c8c9310';
 // The virtual remote (ir/remote-ui.js, .css) and My remotes (ir/my-remotes.js, .css) are written as ordinary files
 // and put into the page as it is served.
 function asset(name) { try { return fs.readFileSync(path.join(__dirname, name), 'utf8'); } catch (e) { return ''; } }
@@ -1363,8 +1363,8 @@ module.exports = function (ctx) {
         '<p id="fmsg" class="msg" aria-live="polite"></p></div>' +
 
         '<div class="panel"><h2>IR log</h2>' +
-        '<p class="note">Everything the TV\'s IR receiver hears while this page is open (point any remote at the TV), what the TV sends, and what an IR sniffer on the network hears. ' +
-        'The receiver stops 20 seconds after the page is closed.</p>' +
+        '<p class="note">After Start: everything the TV\'s IR receiver hears (point any remote at the TV), what the TV sends, and what an IR sniffer on the network hears. ' +
+        'The receiver is off until you press Start and stops 20 seconds after Pause or after the page is closed.</p>' +
         '<div class="row"><button id="cap" class="primary">Pause</button><button id="clr">Clear view</button>' +
         '<label class="switch"><input type="checkbox" role="switch" id="hr" checked><span>Hide repeats</span></label>' +
         '<label class="switch"><input type="checkbox" role="switch" id="he" checked><span>Hide the TV hearing itself</span></label></div>' +
@@ -1460,7 +1460,7 @@ module.exports = function (ctx) {
         'say("fmsg","Taken from the log. Name it and Save, or Send now.","ok");$("fh").scrollIntoView({behavior:"smooth"});return}' +
         'if((k=a("data-lr"))!==null){e=E[k];var row=ev.target.parentNode.parentNode,nx=row.nextSibling;if(nx&&nx.className==="rawrow"){nx.parentNode.removeChild(nx);return}' +
         'var r=row.parentNode.insertRow(row.rowIndex+1);r.className="rawrow";r.innerHTML="<td colspan=7 class=raw>"+(e.alts&&e.alts.length?"<span class=muted>Also fits: "+esc(e.alts.join(", "))+"</span><br>":"")+esc(e.raw.join(" "))+"<br><span class=muted>Pronto ("+(e.hz?kHz(e.hz):"38 kHz assumed")+"): </span>"+esc(pronto(e.raw,e.hz||38000))+"</td>"}};' +
-        'function status(d){var st=[],r=d.receiver;st.push(r.state==="listening"?"<span class=ok>TV receiver: listening</span>":r.state==="error"?"<span class=err>TV receiver: "+esc(r.note)+"</span>":"TV receiver: "+r.state+(r.state==="starting"?"\\u2026":""));' +
+        'function status(d){var st=[],r=d.receiver;if(!cap){$("cst").innerHTML="IR log paused: press Start to listen"+(r.state==="listening"?" (the TV receiver stops within 20 s)":"");return}st.push(r.state==="listening"?"<span class=ok>TV receiver: listening</span>":r.state==="error"?"<span class=err>TV receiver: "+esc(r.note)+"</span>":"TV receiver: "+r.state+(r.state==="starting"?"\\u2026":""));' +
         'if(C.sniffer)st.push(d.snifferError?"<span class=err>"+esc(d.snifferError)+"</span>":"<span class=ok>sniffer: reading</span>");$("cst").innerHTML=st.join(" \\u00b7 ")}' +
         'function poll(){return fetch("log?from="+off+(cap?"":"&listen=0")).then(j).then(function(d){off=d.next;if(REV&&d.rev!==REV)loadCfg();REV=d.rev;addRows(d.entries);status(d)})["catch"](function(e){$("cst").innerHTML="<span class=err>"+esc(e.message)+"</span>"})}' +
         'function setCap(on){cap=on;$("cap").textContent=on?"Pause":"Start";if(timer){clearInterval(timer);timer=null}if(on){timer=setInterval(poll,700);poll()}else post("log/stop").then(poll)}' +
@@ -1558,7 +1558,7 @@ module.exports = function (ctx) {
     load();
 
     return {
-        start: function () { load(); try { unpack(); } catch (e) { /* reported when the page starts the receiver */ } },
+        start: function () { load(); stopListening(); try { unpack(); } catch (e) { /* reported when the page starts the receiver */ } },
         stop: function () { stopListening(); if (packReq) { packReq.abort(); packReq = null; } },
         status: function () { load(); return { codes: cfg.codes.length, receiver: receiverState().state }; },
         card: function () {
@@ -1600,9 +1600,11 @@ module.exports = function (ctx) {
             if (sub === 'log' && get) {
                 var q = query(req), from = +q.from || 0;
                 load();
-                if (q.listen !== '0') keepListening();
+                // Paused (listen=0): the receiver and the sniffer stay off; only the TV's own sends show.
+                var listen = q.listen !== '0';
+                if (listen) keepListening();
                 readRx();
-                fetchExt();                               // in the background: what it reads shows on the next poll
+                if (listen) fetchExt();                   // in the background: what it reads shows on the next poll
                 if (from > seq) from = 0;
                 json(res, { next: seq, rev: rev, entries: log.filter(function (e) { return e.seq > from; }), receiver: receiverState(),
                     snifferError: cfg.sniffer ? ext.error : null });

@@ -206,7 +206,7 @@ Measured on the TV, and handled by the helper:
 ## Build and install
 
 ```sh
-sh build-helper.sh                              # .NET SDK 8; writes ir/irtool.dll.b64
+sh build-helper.sh                              # .NET SDK 8.0.100; writes ir/irtool.dll.gz.b64
 node tests/protocols.test.cjs                   # IRremoteESP8266-style protocols, raw and Pronto parsing
 node tests/irp.test.cjs                         # IRP: all 219 parse and render; decode round trip
 node tests/flipper.test.cjs ~/Flipper-IRDB      # every database button against Flipper's encoding
@@ -232,6 +232,13 @@ TV's own receiver and by an IRremoteESP8266 sniffer (UGREEN switch ESP):
 
 The page was checked in the Vetro dashboard (library, raw code at 36 kHz, log with the sniffer). A soundbar remote
 (Samsung 36 bit) was received by the TV, also with the screen off.
+
+Since 0.15.2 the helper targets .NET Core 3.1 with `RollForward=Major` (contributed by the Vetro maintainer): 2021 TVs
+such as the Q80A (Tizen 6) have no newer runtime. The S93 has 3.1.3 too and runs it there; NEC, Samsung36 and Sony12 sent
+and read back complete and decoded exactly, the same as with the .NET 6 build. The Q80A was tested by the contributor
+with the helper alone (NEC, a 152-bit Mitsubishi Heavy frame, and an air conditioner controlled from the TV). On the
+Q80A the receiver delivers the last mark of a frame only with the next reception, so such a frame is closed with its
+median mark.
 
 Not tested: other TV models, RC5/RC6 with a real device, learning from a real remote through the page.
 
