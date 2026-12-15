@@ -18,3 +18,4 @@
 .mrrs{position:absolute;right:2px;bottom:2px;width:12px;height:12px;border-right:3px solid var(--accent);border-bottom:3px solid var(--accent);border-radius:0 0 4px 0;cursor:nwse-resize}
 .mri{width:22px;height:22px;display:block;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}.mri .f{fill:currentColor;stroke:none}
 .mrb .mrsm{font-size:.82em;line-height:1.1;white-space:nowrap;-webkit-line-clamp:1}
+.mrurl{display:flex;align-items:center;gap:8px;margin-top:6px}.mrurl a{flex:1;min-width:0;overflow-wrap:anywhere;word-break:break-all}.mrurl button{flex:none}

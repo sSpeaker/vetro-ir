@@ -703,9 +703,17 @@ module.exports = function (ctx) {
             z.on('error', reject); out.on('error', reject); out.on('finish', resolve);
         });
     }
+    function mb(bytes) { return Math.round(bytes / 104857.6) / 10; }
     function catState() {
-        if (!packs.state) packs.state = packsMissing().length ? 'missing' : 'ready';
-        return { state: packs.state, note: packs.note, mb: Math.round(packs.got / 104857.6) / 10, total: Math.round(packs.total / 104857.6) / 10, current: packs.current };
+        var missing = packs.state === 'downloading' ? null : packsMissing();
+        if (missing) packs.state = missing.length ? (packs.state === 'error' ? 'error' : 'missing') : 'ready';
+        var r = { state: packs.state, note: packs.note, mb: mb(packs.got), total: mb(packs.total), current: packs.current };
+        if (missing && missing.length) {
+            // what Download would fetch now, and the room it takes on the TV once unpacked
+            r.total = mb(missing.reduce(function (a, p) { return a + p.bytes; }, 0));
+            r.disk = mb(missing.reduce(function (a, p) { return a + (p.outBytes || 0); }, 0));
+        }
+        return r;
     }
     function catBuild() {
         if (packs.state === 'downloading') return;
@@ -1308,8 +1316,10 @@ module.exports = function (ctx) {
         '.muted{color:var(--muted)}.err{color:var(--danger)}.ok{color:var(--ok)}.msg{min-height:1.5em;margin:12px 0 0;font-size:12px}' +
         '.mono{font-family:ui-monospace,Menlo,monospace;font-size:12px}#log{max-height:520px;overflow:auto;border:1px solid var(--border);border-radius:8px;margin-top:12px}' +
         '#log td,#log th{white-space:nowrap;padding:4px 8px}#lt th{position:sticky;top:0;z-index:1;background:var(--surface)}#lt td.raw{white-space:normal;word-break:break-all}' +
+        '.pkb{margin:0 0 12px;padding:12px 14px;border:1px solid var(--accent);border-left:5px solid var(--accent);border-radius:10px;background:var(--raised)}.pkb b{display:block;margin-bottom:4px;font-size:15px}.pkb p{margin:0 0 10px}.pkb progress{width:100%;height:10px}' +
         '.in{color:var(--ok)}.out{color:var(--sent)}.echo{opacity:.55}.ext{color:var(--bus)}.rep{opacity:.6}' + REMOTE_UI_CSS + MY_REMOTES_CSS + '</style></head><body>' +
 
+        '<div id="pkb" class="pkb" hidden></div>' +
         '<div class="panel"><h2>My remotes</h2>' +
         '<p class="note">Your own remotes from the saved codes: every button sits on a grid and sends one code, from the TV or from the Samsung smart remote.</p>' +
         '<div class="row"><label class="field" style="flex:1 1 200px"><span>Remote</span><select id="mrs"></select></label>' +
@@ -1484,7 +1494,7 @@ module.exports = function (ctx) {
         'DS.forEach(function(r,k){h+="<tr><td>"+esc(r.title)+"</td>"+(fl?"<td class=muted>"+esc(r.cat)+"</td>":"")+"<td><button class=small data-do="+k+">Open</button></td></tr>"});' +
         'if(!DS.length)h="<tr><td class=muted>"+(DM.length?"No model matches the filter":"Pick a brand")+"</td></tr>";$("dres").innerHTML=h;' +
         'if(DM.length)say("dmsg",(w.length?n0(all.length)+" of ":"")+n0(DM.length)+" devices of "+DM[0].brand)}' +
-        'function catNote(c){if(!c)return;if(c.state==="ready"){$("fst").textContent="Searches every database: about 292,000 devices.";return}if(c.state==="missing"){$("fst").innerHTML="Searching Harmony models without a brand, the Xiaomi codes and Find in the log need the data packs ("+c.total+" MB, downloaded once from the Shard’s repository). <button id=fbuild class=small>Download them</button> Until then the search covers Flipper-IRDB and irdb.";$("fbuild").onclick=catBuild;return}if(c.state==="error"){$("fst").innerHTML="<span class=err>Data packs: "+esc(c.note)+"</span> <button id=fbuild class=small>Try again</button>";$("fbuild").onclick=catBuild;return}$("fst").textContent="Downloading the data packs: "+c.mb+" of "+c.total+" MB ("+c.current+")…";setTimeout(catPoll,2000)}' +
+        'function catNote(c){if(!c)return;var b=$("pkb"),f=$("fst");b.hidden=c.state==="ready";if(c.state==="ready"){f.textContent="Searches every database: about 292,000 devices.";return}if(c.state==="missing"){b.innerHTML="<b>The data packs are not downloaded</b><p>Searching Harmony models without a brand, the Xiaomi codes and Find on a log row need them: "+c.total+" MB to download once"+(c.disk?", "+c.disk+" MB on the TV":"")+". Until then the database search covers Flipper-IRDB and irdb only.</p><button id=pkgo class=primary>Download "+c.total+" MB</button>";f.innerHTML="Without the data packs this searches Flipper-IRDB and irdb only. <button id=fbuild class=small>Download "+c.total+" MB</button>";$("pkgo").onclick=catBuild;$("fbuild").onclick=catBuild;return}if(c.state==="error"){b.innerHTML="<b>The data packs could not be downloaded</b><p class=err>"+esc(c.note)+"</p><button id=pkgo class=primary>Try again</button>";f.innerHTML="<span class=err>Data packs: "+esc(c.note)+"</span>";$("pkgo").onclick=catBuild;return}var t="Downloading the data packs: "+c.mb+" of "+c.total+" MB"+(c.current?" ("+esc(c.current)+")":"")+"\u2026";b.innerHTML="<b>Downloading the data packs</b><p>"+t+"</p><progress max="+(c.total||1)+" value="+c.mb+"></progress>";f.textContent=t;setTimeout(catPoll,2000)}' +
         'function catPoll(){fetch("db/catalog").then(j).then(function(c){catNote(c);if(c.state==="ready"&&$("fq").value.trim())findAll()})}' +
         'function catBuild(){post("db/catalog").then(catNote)}' +
         'function findAll(){var q=$("fq").value.trim();if(q.length<2){say("dmsg","Type at least two characters");return}$("drem").style.display="none";$("dresw").style.display="";say("dmsg","Searching…");' +

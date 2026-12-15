@@ -46,8 +46,9 @@ var MR = (function () {
         $('mredit').className = editing ? 'small primary' : 'small';
         $('mrtools').style.display = editing && cur ? '' : 'none';
         var url = cur && cur.id ? api.appUrl(cur.id) + '?k=' + (cur.key || '') : '';
-        $('mrapp').innerHTML = url ? 'On a phone: open <a class="mono" href="r/' + esc(cur.id + '?k=' + (cur.key || '')) + '" title="Opens here">' + esc(url) + '</a> ' +
-            '<button type="button" class="small" id="mrcopy">Copy</button> and add it to the home screen; it opens as an app with only this remote.' : '';
+        $('mrapp').innerHTML = url ? 'On a phone: open this address and add it to the home screen; it opens as an app with only this remote.' +
+            '<span class="mrurl"><a class="mono" href="r/' + esc(cur.id + '?k=' + (cur.key || '')) + '" title="Opens here">' + esc(url) + '</a>' +
+            '<button type="button" class="small" id="mrcopy">Copy</button></span>' : '';
         if (url) $('mrcopy').onclick = function () { copy(url, this); };
         if (cur) { $('mrcols').value = cur.cols; $('mrvia').value = cur.via; if (document.activeElement !== $('mrname')) $('mrname').value = cur.name; }
         var g = $('mrgrid');

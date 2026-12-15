@@ -6,35 +6,40 @@
    "file": "harmony-catalog-2026-12-11.tsv.gz",
    "sha256": "2c26ac6de04a3cdcf41087646d45b1689551cc7b45e3d07de072ffaa0b59073b",
    "bytes": 2935556,
-   "out": "hm-catalog.tsv"
+   "out": "hm-catalog.tsv",
+   "outBytes": 7349270
   },
   {
    "name": "Xiaomi code sets",
    "file": "xiaomi-2026-12-11.jsonl.gz",
    "sha256": "81f616fcfd25a4658ccc93a4780625d22de40ad6faf8b56d79409e0ca37e22d3",
    "bytes": 4976499,
-   "out": "xiaomi.jsonl"
+   "out": "xiaomi.jsonl",
+   "outBytes": 62186737
   },
   {
    "name": "Code index",
    "file": "code-index-2026-12-11.tsv.gz",
    "sha256": "ef66aa245a80cc58fee0a6e1a044406f9f96521a7a7cd079295a81aecfdf12bb",
    "bytes": 1040946,
-   "out": "code-index.tsv"
+   "out": "code-index.tsv",
+   "outBytes": 9557222
   },
   {
    "name": "Code index references",
    "file": "code-refs-2026-12-11.tsv.gz",
    "sha256": "70c7ccd3349bfc18cbd8d36ffd79ea30e68907e90774e5ea9065edb0aa79b1d4",
    "bytes": 1089983,
-   "out": "code-refs.tsv"
+   "out": "code-refs.tsv",
+   "outBytes": 2777333
   },
   {
    "name": "Harmony device types",
    "file": "harmony-types-2026-12-11.json.gz",
    "sha256": "caa09bb61c7dd7885bd39852de9a8b71c370505f289f1ffba311e5ec7b79a766",
    "bytes": 171018,
-   "out": "harmony-types.json"
+   "out": "harmony-types.json",
+   "outBytes": 226217
   }
  ]
 }
