@@ -45,7 +45,10 @@ var MR = (function () {
         $('mredit').textContent = editing ? 'Done' : 'Edit';
         $('mredit').className = editing ? 'small primary' : 'small';
         $('mrtools').style.display = editing && cur ? '' : 'none';
-        $('mrapp').innerHTML = cur && cur.id ? 'On a phone: open <span class="mono">' + esc(api.appUrl(cur.id) + '?k=' + (cur.key || '')) + '</span> and add it to the home screen; it opens as an app with only this remote.' : '';
+        var url = cur && cur.id ? api.appUrl(cur.id) + '?k=' + (cur.key || '') : '';
+        $('mrapp').innerHTML = url ? 'On a phone: open <a class="mono" href="r/' + esc(cur.id + '?k=' + (cur.key || '')) + '" title="Opens here">' + esc(url) + '</a> ' +
+            '<button type="button" class="small" id="mrcopy">Copy</button> and add it to the home screen; it opens as an app with only this remote.' : '';
+        if (url) $('mrcopy').onclick = function () { copy(url, this); };
         if (cur) { $('mrcols').value = cur.cols; $('mrvia').value = cur.via; if (document.activeElement !== $('mrname')) $('mrname').value = cur.name; }
         var g = $('mrgrid');
         if (!cur) { g.innerHTML = '<p class="muted">Make a remote: New, then Edit and click a cell to add a button.</p>'; g.className = ''; drawProps(); return; }
@@ -89,6 +92,20 @@ var MR = (function () {
             var n = JSON.parse(JSON.stringify(b)); n.x = spot.x; n.y = spot.y;
             cur.buttons.push(n); sel = n; changed();
         };
+    }
+    function copy(text, button) {
+        function done(ok) { button.textContent = ok ? 'Copied' : 'Select and copy'; setTimeout(function () { button.textContent = 'Copy'; }, 2000); }
+        if (navigator.clipboard && window.isSecureContext) { navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(fallback()); }); return; }
+        done(fallback());
+        function fallback() {
+            var t = document.createElement('textarea');
+            t.value = text; t.style.position = 'fixed'; t.style.opacity = '0';
+            document.body.appendChild(t); t.select();
+            var ok = false;
+            try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+            document.body.removeChild(t);
+            return ok;
+        }
     }
     // ---- saving ----
     function changed(now) {

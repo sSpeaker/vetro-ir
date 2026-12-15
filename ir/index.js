@@ -1209,9 +1209,12 @@ module.exports = function (ctx) {
             '#g .mrc-green{background:linear-gradient(180deg,#3fae68,#22713d);color:#fff}#g .mrc-yellow{background:linear-gradient(180deg,#f0cb4a,#c39b17);color:#241a00}' +
             '#g .mrc-purple{background:linear-gradient(180deg,#8a6ae0,#5a3aa8);color:#fff}#g .mrc-gray{background:linear-gradient(180deg,#5b606b,#3c4048);color:#fff}' +
             '#g .mrnone{opacity:.45}' +
+            '#back{position:fixed;left:12px;top:12px;padding:8px 14px;border:0;border-radius:999px;background:var(--key1);color:var(--keytext);font:600 13px inherit;box-shadow:0 2px 8px var(--keysh)}' +
             '#m{min-height:1.3em;margin:auto 0 0;padding-top:18px;text-align:center;font-size:12px;color:var(--msg)}#m .ok{color:var(--ok)}#m .err{color:var(--bad)}' +
             '</style></head><body><div class="rc"><div class="top"><div class="led" id="led"></div><div class="logo">' + htmlEsc(r.name) + '</div></div>' +
-            '<div id="g"></div><p id="m" aria-live="polite"></p></div><script>' + ICONS_JS + ';' +
+            '<div id="g"></div><p id="m" aria-live="polite"></p></div><button id="back" type="button" hidden>\u2039 Back to the editor</button><script>' + ICONS_JS + ';' +
+            // opened from the Shard's page inside the dashboard: a way back
+            'if(window.top!==window.self){var bk=document.getElementById("back");bk.hidden=false;bk.onclick=function(){history.back()}}' +
             'var R=' + JSON.stringify(data).replace(/</g, '\\u003c') + ';' +
             'function $(i){return document.getElementById(i)}function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;"}[c]})}' +
             'function size(){var w=$("g").clientWidth,c=(w-12*(R.cols-1))/R.cols;$("g").style.gridTemplateColumns="repeat("+R.cols+",1fr)";$("g").style.gridAutoRows=Math.round(Math.min(c,88)*0.82)+"px"}' +
