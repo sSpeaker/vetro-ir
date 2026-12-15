@@ -20,7 +20,7 @@ var path = require('path');
 var crypto = require('crypto');
 var zlib = require('zlib');
 // SHA-256 of irtool.dll, rebuilt from helper/Program.cs (in the catalog: scripts/build-ir-helper.cjs --check)
-var IRTOOL_SHA256 = '32f2c5210568d4b8878431f0aa953b13c097261b870c563975e0f53208d8c76b';
+var IRTOOL_SHA256 = 'c65a79c9bf6491529e49317d52a0a60bde0f7a3ceaa10a98624133e660dec8d3';
 // The virtual remote (ir/remote-ui.js, .css) is written as ordinary files and put into the page as it is served.
 function asset(name) { try { return fs.readFileSync(path.join(__dirname, name), 'utf8'); } catch (e) { return ''; } }
 var REMOTE_UI_JS = asset('remote-ui.js'), REMOTE_UI_CSS = asset('remote-ui.css');

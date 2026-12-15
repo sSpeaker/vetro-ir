@@ -1,7 +1,7 @@
 {
   "id": "ir",
   "name": "IR remote",
-  "version": "0.12.1",
+  "version": "0.12.2",
   "apiVersion": 1,
   "author": "sSpeaker",
   "description": "Universal IR remote: 292,000 devices from four databases as virtual remotes, 219 IRP protocols, live IR log; sends from the TV or the Samsung smart remote.",

@@ -12,5 +12,10 @@
     <Deterministic>true</Deterministic>
     <DebugType>none</DebugType>
     <GenerateDependencyFile>false</GenerateDependencyFile>
+    <DebugSymbols>false</DebugSymbols>
+    <EnableNETAnalyzers>false</EnableNETAnalyzers>
+    <!-- reproducible: no git revision in the assembly, no machine paths -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <PathMap>$(MSBuildProjectDirectory)=/_/irtool</PathMap>
   </PropertyGroup>
 </Project>
