@@ -5,8 +5,11 @@
 var MR = (function () {
     var SHAPES = [['rounded', 'Rounded'], ['square', 'Square'], ['circle', 'Round'], ['pill', 'Pill']];
     var COLOURS = [['', 'Plain'], ['accent', 'Blue'], ['red', 'Red'], ['green', 'Green'], ['yellow', 'Yellow'], ['purple', 'Purple'], ['gray', 'Grey']];
-    var SYMBOLS = ['', '⏻', '▲', '▼', '◀', '▶', 'OK', '+', '−', '⏯', '⏸', '⏹', '⏪', '⏩',
-        '⏮', '⏭', '⏺', '🔇', '🔈', '🔊', '↩', '⌂', '☰', 'ℹ', '☀', '☾', '⏱', '❄', '💧', '🌀'];
+    var SYMBOLS = [['', '(none)'], ['\u23fb', 'Power'], ['\u25b2', 'Up'], ['\u25bc', 'Down'], ['\u25c0', 'Left'], ['\u25b6', 'Right'],
+        ['OK', 'OK'], ['+', 'Plus'], ['\u2212', 'Minus'], ['\ud83d\udd0a', 'Volume up'], ['\ud83d\udd08', 'Volume down'], ['\ud83d\udd07', 'Mute'],
+        ['\u23ef', 'Play / pause'], ['\u23f8', 'Pause'], ['\u23f9', 'Stop'], ['\u23ea', 'Rewind'], ['\u23e9', 'Forward'], ['\u23ee', 'Previous'],
+        ['\u23ed', 'Next'], ['\u23fa', 'Record'], ['\u21a9', 'Back'], ['\u2302', 'Home'], ['\u2630', 'Menu'], ['\u2139', 'Info'],
+        ['\u2600', 'Sun'], ['\u263e', 'Moon'], ['\u23f1', 'Timer'], ['\u2744', 'Cold'], ['\ud83d\udca7', 'Water'], ['\ud83c\udf00', 'Fan']];
     var api = null, remotes = [], cur = null, editing = false, sel = null, saveTimer = null, drag = null;
     function $(i) { return document.getElementById(i); }
     function esc(s) { return api.esc(s); }
@@ -58,7 +61,7 @@ var MR = (function () {
             h += '<button type="button" class="mrb mr-' + b.shape + (b.color ? ' mrc-' + b.color : '') + (sel === b ? ' mrsel' : '') + (!c ? ' mrnone' : '') + '" data-mb="' + k + '"' +
                 ' style="grid-column:' + (b.x + 1) + ' / span ' + b.w + ';grid-row:' + (b.y + 1) + ' / span ' + b.h + '"' +
                 ' title="' + esc((c ? c.name : 'No code') + (c ? ' · from the ' + (via === 'remote' ? 'smart remote' : 'TV') : '')) + '">' +
-                '<span class="mrl' + (b.glyph ? ' mrg' : '') + '">' + esc(label(b) || '?') + '</span>' + (editing ? '<span class="mrrs" data-rs="' + k + '" title="Drag to resize"></span>' : '') + '</button>';
+                (b.glyph && irIcon(b.glyph) ? irIcon(b.glyph) : '<span class="mrl' + (b.glyph ? ' mrg' : '') + (b.w === 1 && label(b).length > 4 ? ' mrsm' : '') + '">' + esc(label(b) || '?') + '</span>') + (editing ? '<span class="mrrs" data-rs="' + k + '" title="Drag to resize"></span>' : '') + '</button>';
         });
         g.innerHTML = h;
         drawProps();
@@ -71,7 +74,7 @@ var MR = (function () {
             '<label class="field" style="flex:2 1 200px"><span>Code it sends</span><select id="mpcode">' + opt(list, b.code) + '</select></label>' +
             '<label class="field" style="flex:1 1 150px"><span>Send from</span><select id="mpvia">' + opt([['', 'Like the remote'], ['tv', 'The TV'], ['remote', 'The smart remote']], b.via) + '</select></label></div>' +
             '<div class="row"><label class="field" style="flex:2 1 160px"><span>Label (empty: the code’s name)</span><input type="text" id="mplabel" maxlength="24" value="' + esc(b.label) + '"></label>' +
-            '<label class="field" style="flex:1 1 90px"><span>Symbol</span><select id="mpglyph">' + opt(SYMBOLS.map(function (s) { return [s, s || '(none)']; }), b.glyph) + '</select></label>' +
+            '<label class="field" style="flex:1 1 120px"><span>Symbol</span><select id="mpglyph">' + opt(SYMBOLS, b.glyph) + '</select></label>' +
             '<label class="field" style="flex:1 1 110px"><span>Shape</span><select id="mpshape">' + opt(SHAPES, b.shape) + '</select></label>' +
             '<label class="field" style="flex:1 1 110px"><span>Colour</span><select id="mpcolor">' + opt(COLOURS, b.color) + '</select></label></div>' +
             '<div class="row"><span class="note">Cells: ' + b.w + ' × ' + b.h + ' at column ' + (b.x + 1) + ', row ' + (b.y + 1) + '</span>' +

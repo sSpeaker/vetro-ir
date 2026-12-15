@@ -11,7 +11,8 @@ IR receiver and IR emitter:
   `ir/my-remotes.css`; kept in the Shard's config (up to 20 remotes of 150 buttons).
 - **A remote on a phone:** every remote also has its own page, `http://<tv>:8099/plugins/ir/api/r/<id>?k=<key>`
   (shown under the remote in Edit), drawn like a physical remote: a rounded body, raised keys that sink when pressed
-  (and a short vibration), an IR window that blinks on every send. The dark theme is OLED black: the page is #000 and
+  (and a short vibration), an IR window that blinks on every send. Key symbols are SVG drawings (`ir/icons.js`): phones
+  miss many of these characters in their fonts or draw them as colour emoji. The dark theme is OLED black: the page is #000 and
   only the body and the keys light pixels. "Add to Home Screen" makes it an app with its own icon (a PNG the Shard
   draws in the remote's colour) and opens full screen on iOS; on Android it is a shortcut unless the page is served
   over HTTPS. Vetro sandboxes every Shard page and refuses requests from it (origin "null") on these addresses, so a

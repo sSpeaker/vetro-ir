@@ -25,7 +25,7 @@ var IRTOOL_SHA256 = 'c65a79c9bf6491529e49317d52a0a60bde0f7a3ceaa10a98624133e660d
 // and put into the page as it is served.
 function asset(name) { try { return fs.readFileSync(path.join(__dirname, name), 'utf8'); } catch (e) { return ''; } }
 var REMOTE_UI_JS = asset('remote-ui.js'), REMOTE_UI_CSS = asset('remote-ui.css');
-var MY_REMOTES_JS = asset('my-remotes.js'), MY_REMOTES_CSS = asset('my-remotes.css');
+var MY_REMOTES_JS = asset('my-remotes.js'), MY_REMOTES_CSS = asset('my-remotes.css'), ICONS_JS = asset('icons.js');
 
 // Node 4 has no Buffer.alloc
 function alloc(n) { return typeof Buffer.alloc === 'function' ? Buffer.alloc(n) : new Buffer(n); }
@@ -123,6 +123,7 @@ function sameRaw(a, b) {
 }
 
 module.exports = function (ctx) {
+    if (!ICONS_JS) { try { ICONS_JS = fs.readFileSync(ctx.dir + '/icons.js', 'utf8'); } catch (e) { /* plain symbols */ } }
     if (!MY_REMOTES_JS) { try { MY_REMOTES_JS = fs.readFileSync(ctx.dir + '/my-remotes.js', 'utf8'); MY_REMOTES_CSS = fs.readFileSync(ctx.dir + '/my-remotes.css', 'utf8'); } catch (e) { /* the page works without them */ } }
     if (!REMOTE_UI_JS) { try { REMOTE_UI_JS = fs.readFileSync(ctx.dir + '/remote-ui.js', 'utf8'); REMOTE_UI_CSS = fs.readFileSync(ctx.dir + '/remote-ui.css', 'utf8'); } catch (e) { /* the page works without the remote view */ } }
     var BIN = ctx.dir + '/bin';
@@ -1203,14 +1204,14 @@ module.exports = function (ctx) {
             '#g .mrb{border:0;color:var(--keytext);font-weight:600;font-size:14px;background:linear-gradient(180deg,var(--key1),var(--key2));' +
             'box-shadow:inset 0 1px 0 var(--keyhi),0 3px 0 var(--keysh),0 5px 10px var(--keysh);transition:transform .06s,box-shadow .06s;padding:4px 8px}' +
             '#g .mrb.down{transform:translateY(2px);box-shadow:inset 0 1px 0 var(--keyhi),0 1px 0 var(--keysh),0 2px 4px var(--keysh)}' +
-            '#g .mrb .mrg{font-size:26px}' +
+            '#g .mrb .mrg{font-size:26px}#g .mri{width:28px;height:28px}#g .mrsm{font-size:12.5px}' +
             '#g .mrc-accent{background:linear-gradient(180deg,#2f63e8,#123bb5);color:#fff}#g .mrc-red{background:linear-gradient(180deg,#e0473d,#a32219);color:#fff}' +
             '#g .mrc-green{background:linear-gradient(180deg,#3fae68,#22713d);color:#fff}#g .mrc-yellow{background:linear-gradient(180deg,#f0cb4a,#c39b17);color:#241a00}' +
             '#g .mrc-purple{background:linear-gradient(180deg,#8a6ae0,#5a3aa8);color:#fff}#g .mrc-gray{background:linear-gradient(180deg,#5b606b,#3c4048);color:#fff}' +
             '#g .mrnone{opacity:.45}' +
             '#m{min-height:1.3em;margin:auto 0 0;padding-top:18px;text-align:center;font-size:12px;color:var(--msg)}#m .ok{color:var(--ok)}#m .err{color:var(--bad)}' +
             '</style></head><body><div class="rc"><div class="top"><div class="led" id="led"></div><div class="logo">' + htmlEsc(r.name) + '</div></div>' +
-            '<div id="g"></div><p id="m" aria-live="polite"></p></div><script>' +
+            '<div id="g"></div><p id="m" aria-live="polite"></p></div><script>' + ICONS_JS + ';' +
             'var R=' + JSON.stringify(data).replace(/</g, '\\u003c') + ';' +
             'function $(i){return document.getElementById(i)}function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;"}[c]})}' +
             'function size(){var w=$("g").clientWidth,c=(w-12*(R.cols-1))/R.cols;$("g").style.gridTemplateColumns="repeat("+R.cols+",1fr)";$("g").style.gridAutoRows=Math.round(Math.min(c,88)*0.82)+"px"}' +
@@ -1218,7 +1219,7 @@ module.exports = function (ctx) {
             '$("g").onpointerdown=function(e){var t=e.target;while(t&&t!==this&&!t.getAttribute("data-k"))t=t.parentNode;if(t&&t!==this){t.className+=" down";if(navigator.vibrate)navigator.vibrate(12)}};' +
             'document.onpointerup=document.onpointercancel=function(){[].forEach.call(document.querySelectorAll(".down"),function(b){b.className=b.className.replace(" down","")})};' +
             'function draw(){var h="";R.buttons.forEach(function(b,k){var n=R.names[b.code]||"",t=b.glyph||b.label||n||"?";' +
-            'h+="<button type=button class=\\"mrb mr-"+b.shape+(b.color?" mrc-"+b.color:"")+(n?"":" mrnone")+"\\" data-k="+k+" style=\\"grid-column:"+(b.x+1)+" / span "+b.w+";grid-row:"+(b.y+1)+" / span "+b.h+"\\"><span class=\\"mrl"+(b.glyph?" mrg":"")+"\\">"+esc(t)+"</span></button>"});$("g").innerHTML=h}' +
+            'h+="<button type=button class=\\"mrb mr-"+b.shape+(b.color?" mrc-"+b.color:"")+(n?"":" mrnone")+"\\" data-k="+k+" style=\\"grid-column:"+(b.x+1)+" / span "+b.w+";grid-row:"+(b.y+1)+" / span "+b.h+"\\">"+(b.glyph&&irIcon(b.glyph)?irIcon(b.glyph):"<span class=\\"mrl"+(b.glyph?" mrg":"")+(b.w===1&&t.length>4?" mrsm":"")+"\\">"+esc(t)+"</span>")+"</button>"});$("g").innerHTML=h}' +
             'function say(t,c){$("m").innerHTML=c?"<span class="+c+">"+esc(t)+"</span>":esc(t)}' +
             '$("g").onclick=function(e){var t=e.target;while(t&&t!==this&&!t.getAttribute("data-k"))t=t.parentNode;if(!t||t===this)return;var b=R.buttons[+t.getAttribute("data-k")],n=R.names[b.code];' +
             'if(!n){say("No code on this button","err");return}var via=b.via||R.via;blink();' +
@@ -1349,7 +1350,7 @@ module.exports = function (ctx) {
         '<a href="https://github.com/sSpeaker/ugreen-switch-cec" target="_blank" rel="noopener">github.com/sSpeaker/ugreen-switch-cec</a>. Handy to check what the TV sends.</p>' +
         '<div id="log"><table class="mono" id="lt"><tr><th>Time</th><th></th><th>Protocol</th><th>Parameters</th><th>IRremoteESP8266</th><th>Name</th><th></th></tr></table></div></div>' +
 
-        '<script>' + REMOTE_UI_JS + ';' + MY_REMOTES_JS + ';' +
+        '<script>' + REMOTE_UI_JS + ';' + ICONS_JS + ';' + MY_REMOTES_JS + ';' +
         'var C={codes:[],sniffer:""},PR=[],IP=[],REV=0,E={},off=0,cap=false,timer=null,learning=false,cand=null,editing=null;function $(i){return document.getElementById(i)}' +
         'function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;"}[c]})}' +
         'function j(r){if(!r.ok)return r.json().then(function(d){throw new Error(d.error||d.note||"HTTP "+r.status)},function(){throw new Error("HTTP "+r.status)});return r.json()}' +
