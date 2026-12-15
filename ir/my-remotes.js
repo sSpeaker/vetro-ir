@@ -42,6 +42,7 @@ var MR = (function () {
         $('mredit').textContent = editing ? 'Done' : 'Edit';
         $('mredit').className = editing ? 'small primary' : 'small';
         $('mrtools').style.display = editing && cur ? '' : 'none';
+        $('mrapp').innerHTML = cur && cur.id ? 'On a phone: open <span class="mono">' + esc(api.appUrl(cur.id) + '?k=' + (cur.key || '')) + '</span> and add it to the home screen; it opens as an app with only this remote.' : '';
         if (cur) { $('mrcols').value = cur.cols; $('mrvia').value = cur.via; if (document.activeElement !== $('mrname')) $('mrname').value = cur.name; }
         var g = $('mrgrid');
         if (!cur) { g.innerHTML = '<p class="muted">Make a remote: New, then Edit and click a cell to add a button.</p>'; g.className = ''; drawProps(); return; }
@@ -101,6 +102,7 @@ var MR = (function () {
         api.post('remotes/save', { remote: r }).then(function (d) {
             if (d.error) { say(d.error, 'err'); return; }
             if (!r.id && d.id) r.id = d.id;
+            if (d.key && r.key !== d.key) { r.key = d.key; draw(); }
             say('Saved', 'ok');
         })['catch'](function (e) { say(e.message, 'err'); });
     }
@@ -184,7 +186,7 @@ var MR = (function () {
         var r = { id: '', name: 'Remote ' + (remotes.length + 1), cols: 4, via: 'tv', buttons: [] };
         api.post('remotes/save', { remote: r }).then(function (d) {
             if (d.error) { say(d.error, 'err'); return; }
-            r.id = d.id; remotes.push(r); editing = true; pick(r.id);
+            r.id = d.id; r.key = d.key; remotes.push(r); editing = true; pick(r.id);
             $('mrname').focus(); $('mrname').select();
         })['catch'](function (e) { say(e.message, 'err'); });
     }

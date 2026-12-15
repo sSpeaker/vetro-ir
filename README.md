@@ -9,6 +9,14 @@ IR receiver and IR emitter:
   shape (rounded, square, round, pill) and colour, sends one saved code, and sends it from the TV or from the smart
   remote (per button, or as the remote says). "Add all saved codes" fills the free cells. `ir/my-remotes.js`,
   `ir/my-remotes.css`; kept in the Shard's config (up to 20 remotes of 150 buttons).
+- **A remote on a phone:** every remote also has its own page, `http://<tv>:8099/plugins/ir/api/r/<id>?k=<key>`
+  (shown under the remote in Edit), drawn like a physical remote: a rounded body, raised keys that sink when pressed
+  (and a short vibration), an IR window that blinks on every send. The dark theme is OLED black: the page is #000 and
+  only the body and the keys light pixels. "Add to Home Screen" makes it an app with its own icon (a PNG the Shard
+  draws in the remote's colour) and opens full screen on iOS; on Android it is a shortcut unless the page is served
+  over HTTPS. Vetro sandboxes every Shard page and refuses requests from it (origin "null") on these addresses, so a
+  key loads `r/<id>/press.js?k=<key>&b=<key index>` as a script (no Origin header); `k` is the remote's secret (20 hex
+  digits, made when the remote is saved), so another web page cannot press its keys.
 - **Codes:** a library of named codes (protocol and value, or raw timings) with carrier and repeat count; send,
   edit, reorder, delete. The Control center card "IR remote" lists the first seven.
 - **Send or save a code:** a protocol and hex value, raw timings in microseconds (signs and commas are fine) or Pronto

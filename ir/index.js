@@ -27,6 +27,8 @@ function asset(name) { try { return fs.readFileSync(path.join(__dirname, name), 
 var REMOTE_UI_JS = asset('remote-ui.js'), REMOTE_UI_CSS = asset('remote-ui.css');
 var MY_REMOTES_JS = asset('my-remotes.js'), MY_REMOTES_CSS = asset('my-remotes.css');
 
+// Node 4 has no Buffer.alloc
+function alloc(n) { return typeof Buffer.alloc === 'function' ? Buffer.alloc(n) : new Buffer(n); }
 function buf(s, enc) {
     return (typeof Buffer.from === 'function' && Buffer.from !== Uint8Array.from) ? Buffer.from(s, enc) : new Buffer(s, enc);
 }
@@ -146,6 +148,8 @@ module.exports = function (ctx) {
         cfg.codes = list;
         cfg.sniffer = snifferAddress(c.sniffer) || '';
         cfg.remotes = (Array.isArray(c.remotes) ? c.remotes : []).map(cleanRemote).filter(Boolean).slice(0, MAX_REMOTES);
+        var keyless = cfg.remotes.filter(function (r) { return !r.key; });
+        if (keyless.length) { keyless.forEach(function (r) { r.key = crypto.randomBytes(10).toString('hex'); }); c.remotes = cfg.remotes; ctx.config.set(c); }
     }
     var rev = Date.now();                     // changes with every save: the page reloads the library when it differs
     function save() {
@@ -163,7 +167,8 @@ module.exports = function (ctx) {
     function cleanRemote(r) {
         if (!r || typeof r !== 'object') return null;
         var cols = int(r.cols, 2, 8) || 4, out = { id: /^[a-z0-9]{1,12}$/.test(String(r.id || '')) ? String(r.id) : '',
-            name: text(r.name, 40) || 'Remote', cols: cols, via: r.via === 'remote' ? 'remote' : 'tv', buttons: [] };
+            name: text(r.name, 40) || 'Remote', cols: cols, via: r.via === 'remote' ? 'remote' : 'tv', buttons: [],
+            key: /^[0-9a-f]{20}$/.test(String(r.key || '')) ? String(r.key) : '' };
         (Array.isArray(r.buttons) ? r.buttons : []).slice(0, MAX_BUTTONS).forEach(function (b) {
             if (!b || typeof b !== 'object') return;
             var x = int(b.x, 0, cols - 1), y = int(b.y, 0, 59), w = int(b.w, 1, cols), h = int(b.h, 1, 6);
@@ -754,7 +759,7 @@ module.exports = function (ctx) {
         return Promise.resolve().then(function () {
             var x = xiOf(path);
             if (!x) throw new Error('not in the Xiaomi database');
-            var fd = fs.openSync(XI_FILE, 'r'), line = new Buffer(x.l);
+            var fd = fs.openSync(XI_FILE, 'r'), line = alloc(x.l);
             try { fs.readSync(fd, line, 0, x.l, x.o); } finally { fs.closeSync(fd); }
             var set = JSON.parse(line.toString('utf8')), info = {};
             irpInfo().forEach(function (e) { info[e.name] = e; });
@@ -1124,6 +1129,137 @@ module.exports = function (ctx) {
         return job.then(null, function (e) { return { ok: false, note: e.message }; });
     }
 
+    // ---- a remote as its own page, to add to a phone's home screen ----
+    // GET r/<id>: the remote alone, full screen; r/<id>.webmanifest and r/<id>-<size>.png make it an app icon.
+    var APP_COLOURS = { '': '#192943', accent: '#123bb5', red: '#a8322b', green: '#2f7d4a', yellow: '#c9a227', purple: '#6b4bb5', gray: '#344360' };
+    function remoteById(id) { load(); for (var i = 0; i < cfg.remotes.length; i++) if (cfg.remotes[i].id === id) return cfg.remotes[i]; return null; }
+    function appColour(r) {
+        for (var i = 0; i < r.buttons.length; i++) if (r.buttons[i].color) return APP_COLOURS[r.buttons[i].color];
+        return '#123bb5';
+    }
+    // a PNG icon: the remote's colour, rounded, with a light remote outline and three keys
+    var CRC = [];
+    (function () { for (var n = 0; n < 256; n++) { var c = n; for (var k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; CRC[n] = c >>> 0; } })();
+    function crc32(b) { var c = 0xffffffff; for (var i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; }
+    function chunk(type, data) {
+        var out = alloc(12 + data.length), t = buf(type, 'ascii');
+        out.writeUInt32BE(data.length, 0); t.copy(out, 4); data.copy(out, 8);
+        out.writeUInt32BE(crc32(Buffer.concat([t, data])), 8 + data.length);
+        return out;
+    }
+    function iconPng(size, hex) {
+        var bg = [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
+        var raw = alloc((size * 4 + 1) * size), s = size / 192;
+        function inRound(x, y, x0, y0, x1, y1, r) {
+            if (x < x0 || x > x1 || y < y0 || y > y1) return false;
+            var cx = x < x0 + r ? x0 + r : x > x1 - r ? x1 - r : x, cy = y < y0 + r ? y0 + r : y > y1 - r ? y1 - r : y;
+            return (x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r;
+        }
+        for (var y = 0; y < size; y++) {
+            raw[y * (size * 4 + 1)] = 0;
+            for (var x = 0; x < size; x++) {
+                var X = x / s, Y = y / s, px = [bg[0], bg[1], bg[2], 255];
+                var body = inRound(X, Y, 62, 30, 130, 162, 18), inner = inRound(X, Y, 68, 36, 124, 156, 12);
+                var key = (X - 96) * (X - 96) + (Y - 64) * (Y - 64) <= 13 * 13 ||
+                    inRound(X, Y, 80, 94, 112, 106, 6) || inRound(X, Y, 80, 118, 112, 130, 6);
+                if (body && !inner) px = [245, 248, 255, 255];
+                else if (inner && key) px = [245, 248, 255, 255];
+                var o = y * (size * 4 + 1) + 1 + x * 4;
+                raw[o] = px[0]; raw[o + 1] = px[1]; raw[o + 2] = px[2]; raw[o + 3] = px[3];
+            }
+        }
+        var ihdr = alloc(13);
+        ihdr.writeUInt32BE(size, 0); ihdr.writeUInt32BE(size, 4); ihdr[8] = 8; ihdr[9] = 6; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
+        return Buffer.concat([buf('89504e470d0a1a0a', 'hex'), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', alloc(0))]);
+    }
+    function htmlEsc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+    function appPage(r) {
+        var names = {};
+        cfg.codes.forEach(function (c) { names[c.id] = c.name; });
+        var data = { id: r.id, key: r.key, name: r.name, cols: r.cols, via: r.via, buttons: r.buttons, names: names };
+        return '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
+            '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">' +
+            '<meta name="color-scheme" content="dark light"><meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)"><meta name="theme-color" content="#e9ebf0" media="(prefers-color-scheme: light)">' +
+            '<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">' +
+            '<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="' + htmlEsc(r.name) + '">' +
+            '<link rel="manifest" href="' + r.id + '.webmanifest?k=' + r.key + '"><link rel="apple-touch-icon" href="' + r.id + '-180.png"><link rel="icon" href="' + r.id + '-192.png">' +
+            '<title>' + htmlEsc(r.name) + '</title><style>' + MY_REMOTES_CSS +
+            // A remote in the hand: a rounded body, raised keys that sink when pressed, an IR window that blinks.
+            // Dark theme is OLED black: the page is #000 and only the body and the keys light pixels.
+            ':root{--page:#000;--body1:#141518;--body2:#060607;--rim:rgba(255,255,255,.09);--key1:#2a2c31;--key2:#1b1c20;--keyhi:rgba(255,255,255,.10);' +
+            '--keytext:#e9ecf2;--keysh:rgba(0,0,0,.75);--logo:#7c8394;--led:#ff3b30;--msg:#8e95a6;--ok:#61d095;--bad:#ff7a70}' +
+            '@media (prefers-color-scheme:light){:root{--page:#e9ebf0;--body1:#f7f8fa;--body2:#d9dce3;--rim:rgba(255,255,255,.9);--key1:#ffffff;--key2:#e6e8ee;' +
+            '--keyhi:rgba(255,255,255,1);--keytext:#1d2230;--keysh:rgba(40,48,70,.28);--logo:#8a90a0;--msg:#5d6476;--ok:#1e7a4a;--bad:#b3261e}}' +
+            '*{box-sizing:border-box}html,body{margin:0;min-height:100%;background:var(--page);-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none;' +
+            '-webkit-user-select:none;user-select:none;touch-action:manipulation;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}' +
+            'body{display:flex;justify-content:center;padding:calc(14px + env(safe-area-inset-top)) 14px calc(14px + env(safe-area-inset-bottom))}' +
+            '.rc{display:flex;flex-direction:column;width:100%;max-width:420px;min-height:calc(100vh - 28px - env(safe-area-inset-top) - env(safe-area-inset-bottom));padding:22px 20px 26px;border-radius:46px;background:linear-gradient(160deg,var(--body1),var(--body2));' +
+            'box-shadow:inset 0 1px 0 var(--rim),inset 0 0 0 1px rgba(127,127,127,.12),0 18px 40px rgba(0,0,0,.45)}' +
+            '.top{display:flex;flex-direction:column;align-items:center;gap:10px;margin-bottom:18px}' +
+            '.led{width:9px;height:9px;border-radius:50%;background:#3a0f0d;box-shadow:inset 0 1px 1px rgba(0,0,0,.6);transition:background .05s,box-shadow .05s}' +
+            '.led.on{background:var(--led);box-shadow:0 0 10px 3px rgba(255,59,48,.65)}' +
+            '.logo{font-size:12px;font-weight:700;letter-spacing:.22em;text-transform:uppercase;color:var(--logo)}' +
+            '#g{display:grid;gap:12px}' +
+            '#g .mrb{border:0;color:var(--keytext);font-weight:600;font-size:14px;background:linear-gradient(180deg,var(--key1),var(--key2));' +
+            'box-shadow:inset 0 1px 0 var(--keyhi),0 3px 0 var(--keysh),0 5px 10px var(--keysh);transition:transform .06s,box-shadow .06s;padding:4px 8px}' +
+            '#g .mrb.down{transform:translateY(2px);box-shadow:inset 0 1px 0 var(--keyhi),0 1px 0 var(--keysh),0 2px 4px var(--keysh)}' +
+            '#g .mrb .mrg{font-size:26px}' +
+            '#g .mrc-accent{background:linear-gradient(180deg,#2f63e8,#123bb5);color:#fff}#g .mrc-red{background:linear-gradient(180deg,#e0473d,#a32219);color:#fff}' +
+            '#g .mrc-green{background:linear-gradient(180deg,#3fae68,#22713d);color:#fff}#g .mrc-yellow{background:linear-gradient(180deg,#f0cb4a,#c39b17);color:#241a00}' +
+            '#g .mrc-purple{background:linear-gradient(180deg,#8a6ae0,#5a3aa8);color:#fff}#g .mrc-gray{background:linear-gradient(180deg,#5b606b,#3c4048);color:#fff}' +
+            '#g .mrnone{opacity:.45}' +
+            '#m{min-height:1.3em;margin:auto 0 0;padding-top:18px;text-align:center;font-size:12px;color:var(--msg)}#m .ok{color:var(--ok)}#m .err{color:var(--bad)}' +
+            '</style></head><body><div class="rc"><div class="top"><div class="led" id="led"></div><div class="logo">' + htmlEsc(r.name) + '</div></div>' +
+            '<div id="g"></div><p id="m" aria-live="polite"></p></div><script>' +
+            'var R=' + JSON.stringify(data).replace(/</g, '\\u003c') + ';' +
+            'function $(i){return document.getElementById(i)}function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;"}[c]})}' +
+            'function size(){var w=$("g").clientWidth,c=(w-12*(R.cols-1))/R.cols;$("g").style.gridTemplateColumns="repeat("+R.cols+",1fr)";$("g").style.gridAutoRows=Math.round(Math.min(c,88)*0.82)+"px"}' +
+            'function blink(){var l=$("led");l.className="led on";setTimeout(function(){l.className="led"},140)}' +
+            '$("g").onpointerdown=function(e){var t=e.target;while(t&&t!==this&&!t.getAttribute("data-k"))t=t.parentNode;if(t&&t!==this){t.className+=" down";if(navigator.vibrate)navigator.vibrate(12)}};' +
+            'document.onpointerup=document.onpointercancel=function(){[].forEach.call(document.querySelectorAll(".down"),function(b){b.className=b.className.replace(" down","")})};' +
+            'function draw(){var h="";R.buttons.forEach(function(b,k){var n=R.names[b.code]||"",t=b.glyph||b.label||n||"?";' +
+            'h+="<button type=button class=\\"mrb mr-"+b.shape+(b.color?" mrc-"+b.color:"")+(n?"":" mrnone")+"\\" data-k="+k+" style=\\"grid-column:"+(b.x+1)+" / span "+b.w+";grid-row:"+(b.y+1)+" / span "+b.h+"\\"><span class=\\"mrl"+(b.glyph?" mrg":"")+"\\">"+esc(t)+"</span></button>"});$("g").innerHTML=h}' +
+            'function say(t,c){$("m").innerHTML=c?"<span class="+c+">"+esc(t)+"</span>":esc(t)}' +
+            '$("g").onclick=function(e){var t=e.target;while(t&&t!==this&&!t.getAttribute("data-k"))t=t.parentNode;if(!t||t===this)return;var b=R.buttons[+t.getAttribute("data-k")],n=R.names[b.code];' +
+            'if(!n){say("No code on this button","err");return}var via=b.via||R.via;blink();' +
+            'var call=++N,sc=document.createElement("script");say((via==="remote"?"Sending from the smart remote: ":"Sending: ")+n+"\\u2026");W[call]=n;' +
+            'sc.src=R.id+"/press.js?k="+R.key+"&b="+t.getAttribute("data-k")+"&n="+call;sc.onerror=function(){say("The TV did not answer","err")};sc.onload=function(){sc.parentNode.removeChild(sc)};document.body.appendChild(sc)};' +
+            'var N=0,W={};window.irDone=function(k,r){if(r.ok)blink();say(r.ok?W[k]:(r.note||"Failed"),r.ok?"ok":"err")};' +
+            'window.onresize=size;size();draw();</script></body></html>';
+    }
+    // Vetro refuses requests from the sandboxed page (Origin "null") on these addresses, so a key press loads a
+    // script instead (no Origin header): GET r/<id>/press.js?k=<key>&b=<button>&n=<call>. The key in the page's
+    // address is the remote's secret, so another web page cannot press its buttons.
+    function appRoute(req, res, sub) {
+        var m = /^r\/([a-z0-9]{1,12})(\.webmanifest|-(180|192|512)\.png|\/press\.js)?$/.exec(sub);
+        if (!m) return false;
+        var r = remoteById(m[1]), q = query(req);
+        if (!r) { json(res, { error: 'no such remote' }, 404); return true; }
+        if (m[2] && m[2].indexOf('.png') > 0) {
+            res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'max-age=3600' });
+            res.end(iconPng(+m[3], appColour(r)));
+            return true;
+        }
+        if (String(q.k || '') !== r.key || !r.key) { json(res, { error: 'This remote\u2019s address is not valid: copy it again from the IR remote page' }, 403); return true; }
+        if (!m[2]) { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }); res.end(appPage(r)); return true; }
+        if (m[2] === '.webmanifest') {
+            res.writeHead(200, { 'content-type': 'application/manifest+json', 'cache-control': 'no-store' });
+            res.end(JSON.stringify({ name: r.name, short_name: r.name.slice(0, 12), start_url: r.id + '?k=' + r.key, scope: './', display: 'standalone',
+                background_color: '#080f23', theme_color: appColour(r),
+                icons: [{ src: r.id + '-192.png', sizes: '192x192', type: 'image/png' }, { src: r.id + '-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' }] }));
+            return true;
+        }
+        var n = int(q.n, 0, 1e9) || 0, b = r.buttons[int(q.b, 0, MAX_BUTTONS - 1)];
+        function answer(o) {
+            res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
+            res.end('window.irDone(' + n + ',' + JSON.stringify(o).replace(/</g, '\\u003c') + ');');
+        }
+        if (!b || !b.code) { answer({ ok: false, note: 'No code on this button' }); return true; }
+        ((b.via || r.via) === 'remote' ? rcSend({ id: b.code }) : send({ id: b.code })).then(answer, function (e) { answer({ ok: false, note: e.message }); });
+        return true;
+    }
+
+
     // ---- page ----
     var PAGE = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
         '<meta name="color-scheme" content="light dark"><title>IR remote</title><style>' +
@@ -1156,7 +1292,7 @@ module.exports = function (ctx) {
         '<div class="row" id="mrtools" style="display:none"><label class="field" style="flex:1 1 160px"><span>Name</span><input type="text" id="mrname" maxlength="40"></label><label class="field"><span>Columns</span><select id="mrcols"><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option></select></label>' +
         '<label class="field"><span>Buttons send from</span><select id="mrvia"><option value="tv">The TV</option><option value="remote">The smart remote</option></select></label>' +
         '<button id="mrfill" class="small">Add all saved codes</button></div>' +
-        '<div class="wide"><div id="mrgrid"></div></div><div id="mrprops"></div><p id="mrmsg" class="msg" aria-live="polite"></p></div>' +
+        '<div class="wide"><div id="mrgrid"></div></div><div id="mrprops"></div><p id="mrmsg" class="msg" aria-live="polite"></p><p id="mrapp" class="note"></p></div>' +
 
         '<div class="panel"><h2>Codes</h2>' +
         '<p class="note">Send goes out of the TV\'s own IR emitter, so the device has to see the TV. The Control center card "IR remote" lists the first seven codes. ' +
@@ -1350,7 +1486,7 @@ module.exports = function (ctx) {
         'if(!sure(this,"Add "+list.length+" codes? Click again"))return;post("codes/addmany",{codes:list}).then(function(r){C.codes=r.codes;drawCodes();' +
         'say("dbmsg","Added "+r.added+(r.skipped.length?", skipped "+r.skipped.length+" ("+r.skipped[0]+")":""),r.skipped.length?"err":"ok")})};' +
         'window.addEventListener("pagehide",function(){if(cap&&navigator.sendBeacon)navigator.sendBeacon("log/stop")});' +
-        'if(window.MR)MR.init({esc:esc,say:say,post:post,codes:function(){return C.codes},sent:function(){poll()}});' +
+        'if(window.MR)MR.init({esc:esc,say:say,post:post,codes:function(){return C.codes},sent:function(){poll()},appUrl:function(id){var u=location.href.replace(/\\/plugins\\/ir\\/.*$/,"");return u+"/plugins/ir/api/r/"+id}});' +
         'loadCfg().then(function(){kindChanged();setCap(false);dbIndex(false)});' +
         '</script></body></html>';
 
@@ -1412,6 +1548,7 @@ module.exports = function (ctx) {
         // POST send {id} | {name} | {code} ; POST send?name=.. (for other devices)
         route: function (req, res, sub) {
             var get = req.method === 'GET', post = req.method === 'POST';
+            if (get && sub.indexOf('r/') === 0) return appRoute(req, res, sub);
             if (sub === 'ui' && get) {
                 res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
                 res.end(PAGE); return true;
@@ -1551,9 +1688,10 @@ module.exports = function (ctx) {
                     if (at < 0) {
                         if (cfg.remotes.length >= MAX_REMOTES) throw new Error('at most ' + MAX_REMOTES + ' remotes');
                         r.id = newRemoteId(); cfg.remotes.push(r);
-                    } else cfg.remotes[at] = r;
+                    } else { r.key = cfg.remotes[at].key; cfg.remotes[at] = r; }
+                    if (!r.key) r.key = crypto.randomBytes(10).toString('hex');
                     save();
-                    return { ok: true, id: r.id };
+                    return { ok: true, id: r.id, key: r.key };
                 });
                 return true;
             }
