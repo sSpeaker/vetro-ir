@@ -199,8 +199,9 @@ Measured on the TV, and handled by the helper:
 - `lirc0` drops the last two values of every write, so two padding values are appended.
 - `lirc1` never blocks and `poll()` always says ready, and values are lost unless it is read again at once. The
   reader sleeps 2 ms while the line is quiet and reads without pausing from the first value until 60 ms of quiet:
-  about 6 % of one core while quiet. It runs in its own systemd unit at nice -15 while the page is open (the page
-  keeps a file fresh; the helper stops 20 s after the last refresh) and appends frames to `rx.log`.
+  about 6 % of one core while quiet. It runs in its own systemd unit at nice -15 after Start on the page's IR log
+  (the page keeps a file fresh; the helper stops within 2 s of Pause, or 20 s after the last refresh) and appends
+  frames to `rx.log`.
 - Frames closer than 20 ms (Sony repeats) come as one line; the Shard splits them at spaces of 10 ms or more.
 
 ## Build and install
@@ -211,6 +212,8 @@ node tests/protocols.test.cjs                   # IRremoteESP8266-style protocol
 node tests/irp.test.cjs                         # IRP: all 219 parse and render; decode round trip
 node tests/flipper.test.cjs ~/Flipper-IRDB      # every database button against Flipper's encoding
 node tests/irdb.test.cjs ~/irdb                 # every irdb code set renders; decode sample
+node tests/shard.test.cjs [--net]               # the Shard with a stand-in for Vetro: every route; --net also downloads
+node tests/dev-server.cjs                       # the page without a TV: http://127.0.0.1:3199/plugins/ir/api/ui
 VETRO_URL=http://<tv-ip>:8099 sh deploy.sh      # packs ir-<version>.vplugin and installs it (Developer mode on)
 ```
 
@@ -240,7 +243,17 @@ with the helper alone (NEC, a 152-bit Mitsubishi Heavy frame, and an air conditi
 Q80A the receiver delivers the last mark of a frame only with the next reception, so such a frame is closed with its
 median mark.
 
-Not tested: other TV models, RC5/RC6 with a real device, learning from a real remote through the page.
+0.15.4 is a review of the whole Shard. `tests/shard.test.cjs` runs it with a stand-in for Vetro and calls every route
+(67 checks; 88 with `--net`, which downloads the database lists, one device of each database and the data packs): it
+passes on Node 4.4.7, 12.4.0 and 22. On Node 4.4.7 the downloads were run with the certificate check off, for the test
+only: that Node's own 2016 CA list does not know GitHub's chain, and what a TV with Node 4.4 trusts was not checked.
+The page was driven in a browser against `tests/dev-server.cjs` (log, send and echo, data-pack download, search,
+browse and filter, a device as a remote, Add all, Find, the editor, a phone page), and on the S93 again: send and echo,
+the receiver stopping 1.4 s after Pause, search across the four databases, devices of Harmony, Xiaomi and irdb, Find,
+a phone page over HTTPS with a key press.
+
+Not tested: other TV models, RC5/RC6 with a real device, learning from a real remote through the page, a TV with
+Node 4.4.
 
 Live on the TV (0.3.x), each sent by the TV and decoded by the TV's own receiver with the same values:
 NEC1, Sony12, RC5, RC6, JVC, Samsung36, Denon, Sharp, Mitsubishi. RCA (58 kHz) was not heard by the TV's receiver.

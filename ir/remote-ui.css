@@ -19,3 +19,4 @@
 .vapp{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:0 0 12px}.vapp .k{font-weight:600}
 .vlbl{font-size:11px;color:var(--muted);text-align:center;margin:4px 0 6px;border-top:1px solid var(--border);padding-top:10px}
 .vmore{display:flex;flex-wrap:wrap;gap:6px}.vmore .k{height:28px;font-size:11px;border-radius:8px;flex:0 1 auto}
+.vrc .k .mri{width:18px;height:18px;flex:none}.vrc .pw .mri{width:20px;height:20px}.vtr .k .mri{width:16px;height:16px}

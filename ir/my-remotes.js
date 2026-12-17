@@ -235,7 +235,7 @@ var MR = (function () {
         $('mrname').oninput = function () { cur.name = this.value.slice(0, 40) || 'Remote'; var o = $('mrs').options[$('mrs').selectedIndex]; if (o) o.textContent = cur.name; if (saveTimer) clearTimeout(saveTimer); saveTimer = setTimeout(save, 600); };
         $('mrdel').onclick = function () {
             twice(this, 'Delete it? Click again', function () {
-                api.post('remotes/delete', { id: cur.id }).then(function () { remotes.splice(remotes.indexOf(cur), 1); editing = false; pick(''); say('Deleted; the codes stay in the library'); });
+                api.post('remotes/delete', { id: cur.id }).then(function () { remotes.splice(remotes.indexOf(cur), 1); editing = false; pick(''); say('Deleted; the codes stay in the library'); })['catch'](function (e) { say(e.message, 'err'); });
             });
         };
         $('mrcols').onchange = function () {

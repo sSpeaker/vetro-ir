@@ -1,7 +1,8 @@
 'use strict';
 // Vetro Shard "IR remote": a code library, a live IR log and a sender, all on the TV's own IR hardware.
-// - Receive: the TV's IR sniffer (/dev/lirc1). While the Shard's page is open, a .NET helper (irtool.dll, source in
-//   helpers/ir/Program.cs of the Vetro catalog, helper/Program.cs of github.com/sSpeaker/vetro-ir) runs as root in its own systemd unit and appends every frame to rx.log; this file reads it.
+// - Receive: the TV's IR sniffer (/dev/lirc1). After Start on the page's IR log, a .NET helper (irtool.dll, source in
+//   helpers/ir/Program.cs of the Vetro catalog, helper/Program.cs of github.com/sSpeaker/vetro-ir) runs as root in
+//   its own systemd unit and appends every frame to rx.log; this file reads it.
 // - Send: the TV's IR emitter (/dev/lirc0) through the same helper, with any carrier frequency.
 // - Optionally an IR sniffer on the network (github.com/sSpeaker/ugreen-switch-cec) adds what it hears to the log.
 // Codes are a protocol and value (protocols.js, IRremoteESP8266 conventions) or raw timings with a carrier.
@@ -19,6 +20,7 @@ var IRP_LIST = require('./irp-protocols.js');
 var path = require('path');
 var crypto = require('crypto');
 var zlib = require('zlib');
+var urlLib = require('url');
 // SHA-256 of irtool.dll, rebuilt from helper/Program.cs (in the catalog: scripts/build-ir-helper.cjs --check)
 var IRTOOL_SHA256 = '038fc2fb6613153bb9bf627196c5f6586e117a497b7faede572995158c8c9310';
 // The virtual remote (ir/remote-ui.js, .css) and My remotes (ir/my-remotes.js, .css) are written as ordinary files
@@ -33,8 +35,13 @@ function buf(s, enc) {
     return (typeof Buffer.from === 'function' && Buffer.from !== Uint8Array.from) ? Buffer.from(s, enc) : new Buffer(s, enc);
 }
 function shq(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; }
+// https.get(url, options, callback) came with Node 10.9: older TVs run Node 4.4, so the address goes in as options.
+function httpsGet(url, headers, onResponse) {
+    var u = urlLib.parse(url);
+    return https.get({ hostname: u.hostname, port: u.port || 443, path: u.path, headers: headers }, onResponse);
+}
 
-var MAX_CODES = 300, MAX_VALUES = 1024, MAX_LOG = 600, DUTY = 33, DEFAULT_HZ = 38000;
+var MAX_CODES = 300, MAX_VALUES = 1024, MAX_LOG = 600, DUTY = 33, DEFAULT_HZ = 38000, BODY_MAX = 2 * 1048576;
 var KEEPALIVE_MS = 20000;        // the helper stops when the page has not asked for the log for this long
 var ECHO_MS = 900;               // a frame the TV hears this soon after its own send is its own signal
 
@@ -140,8 +147,12 @@ module.exports = function (ctx) {
     var ext = { lastT: -1, offset: null, error: null, fetching: null, at: 0 };
 
     // ---- config ----
+    // Vetro reads config.json on every get(); the codes are checked again only when what it holds has changed.
+    var loaded = null;
+    function signature(c) { return JSON.stringify([c.codes || [], c.sniffer || '', c.remotes || [], c.card || []]); }
     function load() {
-        var c = ctx.config.get() || {}, list = [];
+        var c = ctx.config.get() || {}, list = [], sig = signature(c);
+        if (sig === loaded) return;
         (c.codes && c.codes.length ? c.codes : []).forEach(function (x) {
             var e = checkCode(x);
             if (e.code && /^[a-z0-9]{1,12}$/.test(String(x.id || '')) && list.length < MAX_CODES) { e.code.id = String(x.id); list.push(e.code); }
@@ -152,6 +163,7 @@ module.exports = function (ctx) {
         cfg.card = cleanCard(c.card);
         var keyless = cfg.remotes.filter(function (r) { return !r.key; });
         if (keyless.length) { keyless.forEach(function (r) { r.key = crypto.randomBytes(10).toString('hex'); }); c.remotes = cfg.remotes; ctx.config.set(c); }
+        loaded = keyless.length ? null : sig;
     }
     var rev = Date.now();                     // changes with every save: the page reloads the library when it differs
     function save() {
@@ -159,6 +171,7 @@ module.exports = function (ctx) {
         var c = ctx.config.get() || {};
         c.codes = cfg.codes; c.sniffer = cfg.sniffer; c.remotes = cfg.remotes; c.card = cfg.card;
         ctx.config.set(c);
+        loaded = null;
     }
     // ---- the Control center card: only the codes the user put on it (at most 7), in their order ----
     var CARD_MAX = 7;
@@ -356,6 +369,7 @@ module.exports = function (ctx) {
     function stopListening() { try { fs.unlinkSync(ON); } catch (e) { /* not running */ } }
     function receiverState() {
         if (beatAge() < 6000) return { state: 'listening' };
+        if (!fs.existsSync(ON)) return { state: 'stopped' };        // paused: not "starting", however recent the start
         if (startError) return { state: 'error', note: startError };
         if (Date.now() - lastStart < 8000) return { state: 'starting' };
         return { state: 'stopped' };
@@ -414,7 +428,7 @@ module.exports = function (ctx) {
             var done = false;
             function fail(msg) { if (!done) { done = true; reject(new Error(msg)); } }
             if (!allowed(url)) return fail('refused to fetch ' + String(url).slice(0, 80));
-            var req = https.get(url, { headers: { 'User-Agent': 'vetro-ir-shard', Accept: 'application/vnd.github+json' } }, function (res) {
+            var req = httpsGet(url, { 'User-Agent': 'vetro-ir-shard', Accept: 'application/vnd.github+json' }, function (res) {
                 if (res.statusCode !== 200) { res.resume(); return fail('GitHub answered ' + res.statusCode); }
                 var chunks = [], size = 0;
                 res.on('data', function (d) { size += d.length; if (size > maxBytes) { req.abort(); fail('too large'); } else chunks.push(d); });
@@ -658,20 +672,16 @@ module.exports = function (ctx) {
     var CAT_TSV = DATA + '/hm-catalog.tsv', XI_FILE = DATA + '/xiaomi.jsonl', XI_INDEX = DATA + '/xiaomi-index.json';
     var hmCat = { rows: null };
     var packs = { state: null, note: '', got: 0, total: 0, current: '' }, packReq = null;
-    // Every download goes to one of these, over https: the README names them. A redirect elsewhere is refused.
+    // Every download goes to one of these, over https: the README names them. Redirects are not followed.
     var HOSTS = ['raw.githubusercontent.com', 'api.github.com'];
     function allowed(url) {
         var m = /^https:\/\/([^\/:?#]+)(:443)?\//.exec(String(url));
         return !!m && HOSTS.indexOf(m[1].toLowerCase()) >= 0;
     }
-    function download(url, file, hops) {
+    function download(url, file) {
         return new Promise(function (resolve, reject) {
             if (!allowed(url)) return reject(new Error('refused to download from ' + String(url).slice(0, 80)));
-            var req = packReq = https.get(url, { headers: { 'User-Agent': 'vetro-ir-shard' } }, function (res) {
-                if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && (hops || 0) < 5) {
-                    res.resume();
-                    return download(res.headers.location, file, (hops || 0) + 1).then(resolve, reject);
-                }
+            var req = packReq = httpsGet(url, { 'User-Agent': 'vetro-ir-shard' }, function (res) {
                 if (res.statusCode !== 200) { res.resume(); return reject(new Error('download answered ' + res.statusCode)); }
                 var out = fs.createWriteStream(file);
                 res.on('data', function (d) { packs.got += d.length; });
@@ -848,10 +858,31 @@ module.exports = function (ctx) {
                     }
                 }
             }
-            dbSearch(ix, q, '').forEach(function (d) { d.src = srcOf(d.path) === 'irdb' ? 'irdb' : 'Flipper-IRDB'; out.push(d); });
-            xiFind(words, 100).forEach(function (d) { out.push(d); });
-            return { results: out.slice(0, 450), catalog: catState() };
+            // Flipper-IRDB and irdb are one sorted list: take each one's own first matches, so neither hides the other
+            var fl = 0, id = 0;
+            for (i = 0; i < ix.files.length && (fl < 300 || id < 300); i++) {
+                var isIrdb = ix.files[i].indexOf('irdb:') === 0;
+                if (isIrdb ? id >= 300 : fl >= 300) continue;
+                var hay = ix.files[i].toLowerCase().replace(/_/g, ' ');
+                if (!words.every(function (w) { return hay.indexOf(w) >= 0; })) continue;
+                var d = describe(ix.files[i]);
+                d.src = isIrdb ? 'irdb' : 'Flipper-IRDB';
+                out.push(d);
+                if (isIrdb) id++; else fl++;
+            }
+            xiFind(words, 300).forEach(function (x) { out.push(x); });
+            return { results: share(out, 450), catalog: catState() };
         });
+    }
+    // At most max rows, in their order, every database (r.src) getting its share: a small one is shown whole.
+    function share(rows, max) {
+        var bySrc = {}, quota = {}, left = max;
+        rows.forEach(function (r) { bySrc[r.src] = (bySrc[r.src] || 0) + 1; });
+        var srcs = Object.keys(bySrc);
+        srcs.sort(function (a, b) { return bySrc[a] - bySrc[b]; }).forEach(function (k, i) {
+            quota[k] = Math.min(bySrc[k], Math.floor(left / (srcs.length - i))); left -= quota[k];
+        });
+        return rows.filter(function (r) { if (quota[r.src] > 0) { quota[r.src]--; return true; } return false; });
     }
     // 'harmony-id:<id>' -> the device's file path, through its brand's model list
     function hmPathOfId(path) {
@@ -878,9 +909,9 @@ module.exports = function (ctx) {
         return r.name + ks.map(function (k) { return ' ' + k + '=' + r.params[k]; }).join('');
     }
     function loadCodeRefs() {
-        var st = fs.statSync(CODE_REFS);
-        if (codeRefs && codeRefs.mtime === st.mtimeMs) return codeRefs;
-        var m = { mtime: st.mtimeMs, h: [], f: [], i: [], x: [] };
+        var at = fs.statSync(CODE_REFS).mtime.getTime();
+        if (codeRefs && codeRefs.mtime === at) return codeRefs;
+        var m = { mtime: at, h: [], f: [], i: [], x: [] };
         fs.readFileSync(CODE_REFS, 'utf8').split('\n').forEach(function (l) {
             var p = l.split('\t');
             if (p.length === 3 && m[p[0]]) m[p[0]][+p[1]] = p[2];
@@ -942,17 +973,12 @@ module.exports = function (ctx) {
             });
             var brands = Object.keys(per).sort(function (a, b) { return per[b] - per[a]; }).slice(0, 8).map(function (k) {
                 var name = k; out.some(function (r) { if (r.brand.toLowerCase() === k) { name = r.brand; return true; } return false; });
-                return { brand: name, count: per[k] };
+                return { brand: name || '(no brand)', count: per[k] };
             });
             var exact = out.filter(function (r) { return r.exact; }).length;
             // every database gets its share of the 450 rows, in the order above
-            var bySrc = {}, quota = {}, pick = [];
+            var bySrc = {}, pick = share(out, 450);
             out.forEach(function (r) { bySrc[r.src] = (bySrc[r.src] || 0) + 1; });
-            var srcs = Object.keys(bySrc), left = 450;
-            srcs.sort(function (a, b) { return bySrc[a] - bySrc[b]; }).forEach(function (k, i) {
-                quota[k] = Math.min(bySrc[k], Math.floor(left / (srcs.length - i))); left -= quota[k];
-            });
-            out.forEach(function (r) { if (quota[r.src] > 0) { quota[r.src]--; pick.push(r); } });
             return { index: true, code: tries[0].name + ' ' + paramText(tries[0].params), exact: exact, total: out.length, brands: brands,
                 hidden: hmOff, sources: bySrc, results: pick, catalog: catState() };
         });
@@ -1374,8 +1400,8 @@ module.exports = function (ctx) {
 
         '<div class="panel"><h2>IR log</h2>' +
         '<p class="note">After Start: everything the TV\'s IR receiver hears (point any remote at the TV), what the TV sends, and what an IR sniffer on the network hears. ' +
-        'The receiver is off until you press Start and stops 20 seconds after Pause or after the page is closed.</p>' +
-        '<div class="row"><button id="cap" class="primary">Pause</button><button id="clr">Clear view</button>' +
+        'The receiver is off until you press Start; it stops when you press Pause, or 20 seconds after the page is closed.</p>' +
+        '<div class="row"><button id="cap" class="primary">Start</button><button id="clr">Clear view</button>' +
         '<label class="switch"><input type="checkbox" role="switch" id="hr" checked><span>Hide repeats</span></label>' +
         '<label class="switch"><input type="checkbox" role="switch" id="he" checked><span>Hide the TV hearing itself</span></label></div>' +
         '<p id="cst" class="msg muted" aria-live="polite"></p>' +
@@ -1388,8 +1414,7 @@ module.exports = function (ctx) {
         'var C={codes:[],sniffer:""},PR=[],IP=[],REV=0,E={},off=0,cap=false,timer=null,learning=false,cand=null,editing=null;function $(i){return document.getElementById(i)}' +
         'function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;"}[c]})}' +
         'function j(r){if(!r.ok)return r.json().then(function(d){throw new Error(d.error||d.note||"HTTP "+r.status)},function(){throw new Error("HTTP "+r.status)});return r.json()}' +
-        'function sure(el,text){if(el.getAttribute("data-sure")){el.removeAttribute("data-sure");el.textContent=el.getAttribute("data-was");return true}el.setAttribute("data-sure","1");el.setAttribute("data-was",el.textContent);el.textContent=text;setTimeout(function(){if(el.getAttribute("data-sure")){el.removeAttribute("data-sure");el.textContent=el.getAttribute("data-was")}},4000);return false}' +
-        'function sure(el,text){if(el.getAttribute("data-sure")){el.removeAttribute("data-sure");el.textContent=el.getAttribute("data-was");return true}el.setAttribute("data-sure","1");el.setAttribute("data-was",el.textContent);el.textContent=text;setTimeout(function(){if(el.getAttribute("data-sure")){el.removeAttribute("data-sure");el.textContent=el.getAttribute("data-was")}},4000);return false}function post(p,b){return fetch(p,{method:"POST",headers:{"Content-Type":"text/plain"},body:JSON.stringify(b||{})}).then(j)}' +
+        'function sure(el,text){if(el.getAttribute("data-sure")){el.removeAttribute("data-sure");el.textContent=el.getAttribute("data-was");return true}el.setAttribute("data-sure","1");el.setAttribute("data-was",el.textContent);el.textContent=text;setTimeout(function(){if(el.getAttribute("data-sure")){el.removeAttribute("data-sure");el.textContent=el.getAttribute("data-was")}},4000);return false}function post(p,b){return fetch(p,{method:"POST",headers:{"Content-Type":"text/plain"},body:JSON.stringify(b||{})}).then(j).then(function(d){if(d&&d.rev!==undefined&&d.revWas===REV)REV=d.rev;return d})}' +
         'function say(id,t,c){$(id).innerHTML=c?"<span class="+c+">"+esc(t)+"</span>":esc(t)}' +
         'function pinfo(p){for(var i=0;i<PR.length;i++)if(PR[i].proto===p)return PR[i];return null}' +
         'function kHz(hz){return (Math.round(hz/100)/10)+" kHz"}' +
@@ -1428,15 +1453,15 @@ module.exports = function (ctx) {
         'function fromEntry(e,name){if(e.irp&&!e.irp.repeat&&iinfo(e.irp.name)&&iinfo(e.irp.name).send)return {proto:"IRP",irp:e.irp.name,params:e.irp.params,name:name};' +
         'if(e.proto&&e.value)return {proto:e.proto,value:e.value,bits:e.bits,name:name};return {proto:"RAW",raw:e.raw,hz:e.hz||38000,times:1,name:name}}' +
         'function setEdit(k){editing=k==null?null:C.codes[k].id;$("fh").textContent=editing?"Edit \\u201c"+C.codes[k].name+"\\u201d":"Send or save a code";$("new").style.display=editing?"":"none";$("save").textContent=editing?"Save changes":"Save"}' +
-        'function move(k,by){var t=C.codes[k];C.codes[k]=C.codes[k+by];C.codes[k+by]=t;drawCodes();post("codes/order",{ids:C.codes.map(function(c){return c.id})}).then(function(c){C.codes=c.codes;drawCodes()})}' +
+        'function move(k,by){var t=C.codes[k];C.codes[k]=C.codes[k+by];C.codes[k+by]=t;drawCodes();post("codes/order",{ids:C.codes.map(function(c){return c.id})}).then(function(c){C.codes=c.codes;drawCodes()})["catch"](function(x){say("tmsg",x.message,"err")})}' +
         '$("tb").onclick=function(e){var a=e.target.getAttribute.bind(e.target),k;' +
-        'if((k=a("data-cc"))!==null){var id=C.codes[+k].id,l=(C.card||[]).filter(function(x){return x!==id});if(e.target.checked)l.push(id);post("codes/card",{ids:l}).then(function(r){C.card=r.card;drawCodes();say("tmsg",r.card.length+" of 7 codes on the Control center card","ok")});return}' +
+        'if((k=a("data-cc"))!==null){var id=C.codes[+k].id,l=(C.card||[]).filter(function(x){return x!==id});if(e.target.checked)l.push(id);post("codes/card",{ids:l}).then(function(r){C.card=r.card;drawCodes();say("tmsg",r.card.length+" of 7 codes on the Control center card","ok")})["catch"](function(x){say("tmsg",x.message,"err");drawCodes()});return}' +
         '' +
         'if((k=a("data-u"))!==null)return move(+k,-1);if((k=a("data-d"))!==null)return move(+k,1);' +
-        'if((k=a("data-r"))!==null){say("tmsg","Sending from the remote\\u2026");post("rc/send",{id:C.codes[+k].id}).then(function(r){say("tmsg",r.ok?"The remote sent \\u201c"+C.codes[+k].name+"\\u201d"+(r.loaded?" (codes loaded into the remote first)":""):(r.note||"Failed"),r.ok?"ok":"err");poll()});return}' +
-        'if((k=a("data-s"))!==null){say("tmsg","Sending\\u2026");post("send",{id:C.codes[+k].id}).then(function(r){say("tmsg",r.ok?"Sent \\u201c"+C.codes[+k].name+"\\u201d":(r.note||"Failed"),r.ok?"ok":"err");poll()});return}' +
+        'if((k=a("data-r"))!==null){say("tmsg","Sending from the remote\\u2026");post("rc/send",{id:C.codes[+k].id}).then(function(r){say("tmsg",r.ok?"The remote sent \\u201c"+C.codes[+k].name+"\\u201d"+(r.loaded?" (codes loaded into the remote first)":""):(r.note||"Failed"),r.ok?"ok":"err");poll()})["catch"](function(x){say("tmsg",x.message,"err")});return}' +
+        'if((k=a("data-s"))!==null){say("tmsg","Sending\\u2026");post("send",{id:C.codes[+k].id}).then(function(r){say("tmsg",r.ok?"Sent \\u201c"+C.codes[+k].name+"\\u201d":(r.note||"Failed"),r.ok?"ok":"err");poll()})["catch"](function(x){say("tmsg",x.message,"err")});return}' +
         'if((k=a("data-e"))!==null){fill(C.codes[+k]);setEdit(+k);$("fh").scrollIntoView({behavior:"smooth"});return}' +
-        'if((k=a("data-x"))!==null&&sure(e.target,"Delete? Click again")){post("codes/delete",{id:C.codes[+k].id}).then(function(c){C.codes=c.codes;drawCodes();if(editing===null)return;setEdit(null)})}};' +
+        'if((k=a("data-x"))!==null&&sure(e.target,"Delete? Click again")){post("codes/delete",{id:C.codes[+k].id}).then(function(c){C.codes=c.codes;drawCodes();if(editing===null)return;setEdit(null)})["catch"](function(x){say("tmsg",x.message,"err")})}};' +
         '$("new").onclick=function(){setEdit(null);$("name").value="";say("fmsg","")};' +
         '$("snd").onclick=function(){say("fmsg","Sending\\u2026");post("send",{code:form()}).then(function(r){say("fmsg",r.ok?"Sent":(r.note||"Failed"),r.ok?"ok":"err");poll()})["catch"](function(e){say("fmsg",e.message,"err")})};' +
         '$("save").onclick=function(){var c=form();if(editing)c.id=editing;post("codes/save",c).then(function(r){if(r.error)throw new Error(r.error);C.codes=r.codes;drawCodes();' +
@@ -1450,13 +1475,13 @@ module.exports = function (ctx) {
         'function addRows(es){var t=$("lt"),box=$("log"),atEnd=box.scrollTop+box.clientHeight>=box.scrollHeight-8;es.forEach(function(e){E[e.seq]=e;' +
         'if(learning&&(e.dir==="in"||e.dir==="ext")&&!e.repeat){if(e.irp||(e.proto&&e.value))learned(e);else if(e.raw&&!cand){cand=e;setTimeout(function(){if(learning&&cand)learned(cand)},1500)}}' +
         'if($("hr").checked&&e.repeat)return;if($("he").checked&&e.dir==="echo")return;var r=t.insertRow(-1);r.className=e.dir+(e.repeat?" rep":"");' +
-        'var pn=e.irp?e.irp.name:(e.proto||(e.raw?"unknown":""));' +
+        'var pn=e.irp?e.irp.name:(e.proto||(e.raw||e.dir==="ext"?"unknown":""));' +
         'r.innerHTML="<td>"+esc(e.time)+"</td><td>"+ARROW[e.dir]+"</td><td"+(e.alts&&e.alts.length?" title=\\"also fits: "+esc(e.alts.join(", "))+"\\"":"")+">"+esc(pn)+(e.repeat?" (repeat)":"")+(e.alts&&e.alts.length?" <span class=muted>+"+e.alts.length+"</span>":"")+"</td>"+' +
         '"<td>"+esc(e.irp?ptext(e.irp.params):(e.raw&&!e.proto?e.raw.length+" values":""))+"</td>"+' +
         '"<td>"+(e.proto&&e.value?esc(e.proto+" "+e.value):"")+"</td>"+' +
         '"<td>"+esc(e.name)+(e.hz?" <span class=muted>"+kHz(e.hz)+"</span>":"")+"</td>"+' +
         '"<td>"+(e.irp||(e.proto&&e.value)||e.raw?"<button class=small data-ls="+e.seq+">Use</button> ":"")+(e.irp&&!e.irp.repeat&&e.raw?"<button class=small data-lf="+e.seq+">Find</button> ":"")+(e.raw?"<button class=small data-lr="+e.seq+">Raw</button>":"")+"</td>"});' +
-        'while(t.rows.length>1501)t.deleteRow(1);if(atEnd)box.scrollTop=box.scrollHeight}' +
+        'while(t.rows.length>1501)t.deleteRow(1);var lo=off-4000;if(lo>0)for(var q in E)if(+q<lo)delete E[q];if(atEnd)box.scrollTop=box.scrollHeight}' +
         'function pronto(raw,hz){var r=raw.slice();if(r.length%2)r.push(40000);var u=Math.round(1e6/(hz*0.241246)),per=u*0.241246;function h(v){v=Math.max(1,Math.min(65535,Math.round(v)));return ("000"+v.toString(16).toUpperCase()).slice(-4)}' +
         'return ["0000",h(u),h(r.length/2),"0000"].concat(r.map(function(v){return h(v/per)})).join(" ")}' +
                 'function findCode(e){$("drem").style.display="none";$("dresw").style.display="";$("dres").innerHTML="";say("dmsg","Looking for devices that send "+e.irp.name+" "+ptext(e.irp.params)+"…");$("dmsg").scrollIntoView({block:"center"});' +
@@ -1465,12 +1490,13 @@ module.exports = function (ctx) {
         'if(!DS.length)h="<tr><td class=muted>No device in the databases sends this code</td></tr>";$("dres").innerHTML=h;' +
         'say("dmsg",d.code+": "+d.exact.toLocaleString()+" devices send this exact code"+(d.brands.length?" ("+d.brands.map(function(b){return b.brand+" "+b.count.toLocaleString()}).join(", ")+")":"")+(d.total>d.exact?"; "+(d.total-d.exact).toLocaleString()+" more have the same device code with other keys":"")+(d.sources?" \u00b7 "+Object.keys(d.sources).map(function(k){return k+" "+d.sources[k].toLocaleString()}).join(", "):"")+(d.total>DS.length?". Showing "+DS.length:"")+(d.hidden?". "+d.hidden.toLocaleString()+" Harmony devices show up once the data packs are downloaded":""))})["catch"](function(x){say("dmsg",x.message,"err")})}' +
 '$("lt").onclick=function(ev){var a=ev.target.getAttribute.bind(ev.target),k,e;' +
+        'if((k=a("data-lf")||a("data-ls")||a("data-lr"))!==null&&!E[k]){say("cst","That row is too old: Clear view and catch the code again","err");return}' +
         'if((k=a("data-lf"))!==null){findCode(E[k]);return}' +
         'if((k=a("data-ls"))!==null){e=E[k];fill(fromEntry(e,e.name||""));setEdit(null);' +
         'say("fmsg","Taken from the log. Name it and Save, or Send now.","ok");$("fh").scrollIntoView({behavior:"smooth"});return}' +
         'if((k=a("data-lr"))!==null){e=E[k];var row=ev.target.parentNode.parentNode,nx=row.nextSibling;if(nx&&nx.className==="rawrow"){nx.parentNode.removeChild(nx);return}' +
         'var r=row.parentNode.insertRow(row.rowIndex+1);r.className="rawrow";r.innerHTML="<td colspan=7 class=raw>"+(e.alts&&e.alts.length?"<span class=muted>Also fits: "+esc(e.alts.join(", "))+"</span><br>":"")+esc(e.raw.join(" "))+"<br><span class=muted>Pronto ("+(e.hz?kHz(e.hz):"38 kHz assumed")+"): </span>"+esc(pronto(e.raw,e.hz||38000))+"</td>"}};' +
-        'function status(d){var st=[],r=d.receiver;if(!cap){$("cst").innerHTML="IR log paused: press Start to listen"+(r.state==="listening"?" (the TV receiver stops within 20 s)":"");return}st.push(r.state==="listening"?"<span class=ok>TV receiver: listening</span>":r.state==="error"?"<span class=err>TV receiver: "+esc(r.note)+"</span>":"TV receiver: "+r.state+(r.state==="starting"?"\\u2026":""));' +
+        'function status(d){var st=[],r=d.receiver;if(!cap){$("cst").innerHTML="IR log paused: press Start to listen"+(r.state==="listening"?" (the TV receiver is stopping)":"");return}st.push(r.state==="listening"?"<span class=ok>TV receiver: listening</span>":r.state==="error"?"<span class=err>TV receiver: "+esc(r.note)+"</span>":"TV receiver: "+r.state+(r.state==="starting"?"\\u2026":""));' +
         'if(C.sniffer)st.push(d.snifferError?"<span class=err>"+esc(d.snifferError)+"</span>":"<span class=ok>sniffer: reading</span>");$("cst").innerHTML=st.join(" \\u00b7 ")}' +
         'function poll(){return fetch("log?from="+off+(cap?"":"&listen=0")).then(j).then(function(d){off=d.next;if(REV&&d.rev!==REV)loadCfg();REV=d.rev;addRows(d.entries);status(d)})["catch"](function(e){$("cst").innerHTML="<span class=err>"+esc(e.message)+"</span>"})}' +
         'function setCap(on){cap=on;$("cap").textContent=on?"Pause":"Start";if(timer){clearInterval(timer);timer=null}if(on){timer=setInterval(poll,700);poll()}else post("log/stop").then(poll)}' +
@@ -1489,14 +1515,14 @@ module.exports = function (ctx) {
         'function brandOf(v){v=v.trim().toLowerCase();for(var i=0;i<BR.length;i++)if(BR[i].name.toLowerCase()===v)return BR[i];return null}' +
         'function dbModels(){var b=brandOf($("dbrand").value),s=$("dsrc").value;if(!b)return;$("dbrand").value=b.name;$("drem").style.display="none";$("dresw").style.display="";say("dmsg","Loading "+b.name+"…");' +
         'fetch("db/models?src="+s+"&brand="+encodeURIComponent(b.name)+"&cat="+encodeURIComponent(s!=="irdb"?$("dcat").value:"")).then(j).then(function(d){if(d.error)throw new Error(d.error);DM=d.models;dbFilter()})["catch"](function(e){say("dmsg",e.message,"err")})}' +
-        'function dbFilter(){var w=$("dq").value.toLowerCase().split(/\s+/).filter(Boolean),all=DM.filter(function(m){var t=(m.title+" "+m.cat).toLowerCase();return w.every(function(x){return t.indexOf(x)>=0})});' +
+        'function dbFilter(){var w=$("dq").value.toLowerCase().split(/\\s+/).filter(Boolean),all=DM.filter(function(m){var t=(m.title+" "+m.cat).toLowerCase();return w.every(function(x){return t.indexOf(x)>=0})});' +
         'DS=all;var fl=$("dsrc").value!=="irdb",h="<tr><th>Model</th>"+(fl?"<th>Category</th>":"")+"<th></th></tr>";' +
         'DS.forEach(function(r,k){h+="<tr><td>"+esc(r.title)+"</td>"+(fl?"<td class=muted>"+esc(r.cat)+"</td>":"")+"<td><button class=small data-do="+k+">Open</button></td></tr>"});' +
         'if(!DS.length)h="<tr><td class=muted>"+(DM.length?"No model matches the filter":"Pick a brand")+"</td></tr>";$("dres").innerHTML=h;' +
         'if(DM.length)say("dmsg",(w.length?n0(all.length)+" of ":"")+n0(DM.length)+" devices of "+DM[0].brand)}' +
-        'function catNote(c){if(!c)return;var b=$("pkb"),f=$("fst");b.hidden=c.state==="ready";if(c.state==="ready"){f.textContent="Searches every database: about 292,000 devices.";return}if(c.state==="missing"){b.innerHTML="<b>The data packs are not downloaded</b><p>Searching Harmony models without a brand, the Xiaomi codes and Find on a log row need them: "+c.total+" MB to download once"+(c.disk?", "+c.disk+" MB on the TV":"")+". Until then the database search covers Flipper-IRDB and irdb only.</p><button id=pkgo class=primary>Download "+c.total+" MB</button>";f.innerHTML="Without the data packs this searches Flipper-IRDB and irdb only. <button id=fbuild class=small>Download "+c.total+" MB</button>";$("pkgo").onclick=catBuild;$("fbuild").onclick=catBuild;return}if(c.state==="error"){b.innerHTML="<b>The data packs could not be downloaded</b><p class=err>"+esc(c.note)+"</p><button id=pkgo class=primary>Try again</button>";f.innerHTML="<span class=err>Data packs: "+esc(c.note)+"</span>";$("pkgo").onclick=catBuild;return}var t="Downloading the data packs: "+c.mb+" of "+c.total+" MB"+(c.current?" ("+esc(c.current)+")":"")+"\u2026";b.innerHTML="<b>Downloading the data packs</b><p>"+t+"</p><progress max="+(c.total||1)+" value="+c.mb+"></progress>";f.textContent=t;setTimeout(catPoll,2000)}' +
-        'function catPoll(){fetch("db/catalog").then(j).then(function(c){catNote(c);if(c.state==="ready"&&$("fq").value.trim())findAll()})}' +
-        'function catBuild(){post("db/catalog").then(catNote)}' +
+        'function catNote(c){if(!c)return;var b=$("pkb"),f=$("fst");b.hidden=c.state==="ready";if(c.state==="ready"){f.textContent="Searches every database: about 292,000 devices.";return}if(c.state==="missing"){b.innerHTML="<b>The data packs are not downloaded</b><p>Searching Harmony models without a brand, the Xiaomi codes and Find on a log row need them: "+c.total+" MB to download once"+(c.disk?", "+c.disk+" MB on the TV":"")+". Until then the database search covers Flipper-IRDB and irdb only.</p><button id=pkgo class=primary>Download "+c.total+" MB</button>";f.innerHTML="Without the data packs this searches Flipper-IRDB and irdb only. <button id=fbuild class=small>Download "+c.total+" MB</button>";$("pkgo").onclick=catBuild;$("fbuild").onclick=catBuild;return}if(c.state==="error"){b.innerHTML="<b>The data packs could not be downloaded</b><p class=err>"+esc(c.note)+"</p><button id=pkgo class=primary>Try again</button>";f.innerHTML="<span class=err>Data packs: "+esc(c.note)+"</span>";$("pkgo").onclick=catBuild;return}var t="Downloading the data packs: "+c.mb+" of "+c.total+" MB"+(c.current?" ("+esc(c.current)+")":"")+"\u2026";b.innerHTML="<b>Downloading the data packs</b><p>"+t+"</p><progress max="+(c.total||1)+" value="+c.mb+"></progress>";f.textContent=t;clearTimeout(CT);CT=setTimeout(catPoll,2000)}' +
+        'var CT=0;function catPoll(){fetch("db/catalog").then(j).then(function(c){catNote(c);if(c.state==="ready"&&$("fq").value.trim())findAll()})}' +
+        'function catBuild(){post("db/catalog").then(catNote)["catch"](function(x){say("dmsg",x.message,"err")})}' +
         'function findAll(){var q=$("fq").value.trim();if(q.length<2){say("dmsg","Type at least two characters");return}$("drem").style.display="none";$("dresw").style.display="";say("dmsg","Searching…");' +
         'fetch("db/find?q="+encodeURIComponent(q)).then(j).then(function(d){if(d.error)throw new Error(d.error);DS=d.results;catNote(d.catalog);' +
         'var h="<tr><th>Database</th><th>Brand</th><th>Model</th><th>Category</th><th></th></tr>";DS.forEach(function(r,k){h+="<tr><td class=muted>"+esc(r.src)+"</td><td>"+esc(r.brand)+"</td><td>"+esc(r.title)+"</td><td class=muted>"+esc(r.cat)+"</td><td><button class=small data-do="+k+">Open</button></td></tr>"});' +
@@ -1512,16 +1538,16 @@ module.exports = function (ctx) {
         'var v=window.VR?VR.render(d.buttons):{html:"",mapped:0};$("dvr").innerHTML=v.html;setView(v.mapped>=4?"remote":"list");$("dmsg").scrollIntoView({block:"start"})})["catch"](function(e){say("dmsg",e.message,"err")})}' +
         'function setView(m){$("dvr").style.display=m==="remote"?"":"none";$("dlist").style.display=m==="list"?"":"none";$("dvR").className=m==="remote"?"small primary":"small";$("dvL").className=m==="list"?"small primary":"small"}' +
         '$("dvR").onclick=function(){setView("remote")};$("dvL").onclick=function(){setView("list")};' +
-        'function dbSend(k){var b=DR.buttons[+k];say("dbmsg","Sending "+b.name+"\u2026");post("send",{code:dbCode(b)}).then(function(r){say("dbmsg",r.ok?"Sent "+b.name:(r.note||"Failed"),r.ok?"ok":"err");poll()})}' +
+        'function dbSend(k){var b=DR.buttons[+k];say("dbmsg","Sending "+b.name+"\u2026");post("send",{code:dbCode(b)}).then(function(r){say("dbmsg",r.ok?"Sent "+b.name:(r.note||"Failed"),r.ok?"ok":"err");poll()})["catch"](function(x){say("dbmsg",x.message,"err")})}' +
         '$("dvr").onclick=function(e){var t=e.target;while(t&&t!==this&&!(t.getAttribute&&t.getAttribute("data-bs")!==null))t=t.parentNode;if(t&&t!==this)dbSend(t.getAttribute("data-bs"))};' +
         '$("dres").onclick=function(e){var k=e.target.getAttribute("data-do");if(k!==null){var t=e.target;while(t&&t.tagName!=="TR")t=t.parentNode;dbOpen(DS[+k],t)}};$("dback").onclick=function(){$("drem").style.display="none";$("dresw").style.display="";if(DROW&&DROW.isConnected)DROW.scrollIntoView({block:"center"})};' +
         'function dbCode(b){var c=JSON.parse(JSON.stringify(b.code));c.name=(DR.title+" "+b.name).slice(0,40);c.times=1;return c}' +
         '$("dbtn").onclick=function(e){var a=e.target.getAttribute.bind(e.target),k;' +
         'if((k=a("data-bs"))!==null){dbSend(k);return}' +
-        'if((k=a("data-ba"))!==null){post("codes/addmany",{codes:[dbCode(DR.buttons[+k])]}).then(function(r){C.codes=r.codes;drawCodes();say("dbmsg",r.added?"Added \u201c"+dbCode(DR.buttons[+k]).name+"\u201d to your codes":(r.skipped[0]||"Not added"),r.added?"ok":"err")})}};' +
+        'if((k=a("data-ba"))!==null){post("codes/addmany",{codes:[dbCode(DR.buttons[+k])]}).then(function(r){C.codes=r.codes;drawCodes();say("dbmsg",r.added?"Added \u201c"+dbCode(DR.buttons[+k]).name+"\u201d to your codes":(r.skipped[0]||"Not added"),r.added?"ok":"err")})["catch"](function(x){say("dbmsg",x.message,"err")})}};' +
         '$("dall").onclick=function(){var list=DR.buttons.filter(function(b){return b.code}).map(dbCode);if(!list.length)return;' +
         'if(!sure(this,"Add "+list.length+" codes? Click again"))return;post("codes/addmany",{codes:list}).then(function(r){C.codes=r.codes;drawCodes();' +
-        'say("dbmsg","Added "+r.added+(r.skipped.length?", skipped "+r.skipped.length+" ("+r.skipped[0]+")":""),r.skipped.length?"err":"ok")})};' +
+        'say("dbmsg","Added "+r.added+(r.skipped.length?", skipped "+r.skipped.length+" ("+r.skipped[0]+")":""),r.skipped.length?"err":"ok")})["catch"](function(x){say("dbmsg",x.message,"err")})};' +
         'window.addEventListener("pagehide",function(){if(cap&&navigator.sendBeacon)navigator.sendBeacon("log/stop")});' +
         'if(window.MR)MR.init({esc:esc,say:say,post:post,codes:function(){return C.codes},sent:function(){poll()},appUrl:function(id){var u=location.href.replace(/\\/plugins\\/ir\\/.*$/,"");return u+"/plugins/ir/api/r/"+id}});' +
         'loadCfg().then(function(){kindChanged();setCap(false);dbIndex(false)});' +
@@ -1535,7 +1561,8 @@ module.exports = function (ctx) {
         return new Promise(function (resolve, reject) {
             var s = '';
             req.setEncoding('utf8');
-            req.on('data', function (d) { s += d; if (s.length > 65536) { reject(new Error('Body too large')); req.destroy(); } });
+            // "Add all" of a device with long raw codes (an air conditioner) is several hundred KB
+            req.on('data', function (d) { s += d; if (s.length > BODY_MAX) { reject(new Error('Body too large')); if (req.destroy) req.destroy(); } });
             req.on('end', function () { try { resolve(s ? JSON.parse(s) : {}); } catch (e) { reject(new Error('Invalid JSON')); } });
             req.on('error', reject);
         });
@@ -1561,8 +1588,13 @@ module.exports = function (ctx) {
         return checkCode(x);
     }
     function publicCfg() { return { codes: cfg.codes, sniffer: cfg.sniffer, remotes: cfg.remotes, card: cfg.card, protocols: ir.info(), irp: irpInfo() }; }
+    // An answer carries rev: the page that made the change keeps what it shows, any other page reloads.
     function handle(req, res, fn) {
-        readJson(req).then(fn).then(function (r) { json(res, r); }, function (e) { json(res, { ok: false, error: e.message, note: e.message }, 400); });
+        var was = rev;
+        readJson(req).then(fn).then(function (r) {
+            if (r && typeof r === 'object' && r.rev === undefined) { r.rev = rev; r.revWas = was; }
+            json(res, r);
+        }, function (e) { json(res, { ok: false, error: e.message, note: e.message }, 400); });
     }
 
     load();

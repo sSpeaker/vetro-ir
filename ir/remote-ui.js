@@ -47,9 +47,11 @@ var VR = (function () {
         return ROLE[plain] || null;
     }
     function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+    // A key's face: a symbol that icons.js draws as SVG (fonts lack many of them, or show colour emoji), or a word.
     var ICON = { up: '▲', down: '▼', left: '◀', right: '▶', volup: '+', voldn: '−', chup: '˄', chdn: '˅',
-        play: '▶', pause: '❚❚', playpause: '▶❚❚', stop: '■', rew: '«', ff: '»', rec: '●', prev: '⏮', next: '⏭',
-        power: '⏻', poweron: 'On', poweroff: 'Off', ok: 'OK', dash: '–', prevch: 'Prev', prime: 'Prime', web: 'Web' };
+        play: '▶', pause: '⏸', playpause: '⏯', stop: '⏹', rew: '⏪', ff: '⏩', rec: '⏺', prev: '⏮', next: '⏭',
+        power: '⏻', mute: '🔇', poweron: 'On', poweroff: 'Off', ok: 'OK', dash: '–', prevch: 'Prev', prime: 'Prime', web: 'Web' };
+    function face(t) { return (typeof irIcon === 'function' && irIcon(t)) || esc(t); }
     function pretty(name) { return String(name).replace(/^KEY_/i, '').replace(/_/g, ' ').replace(/([a-z])([A-Z0-9])/g, '$1 $2'); }
     // buttons: [{ name, code? }] -> { html, mapped }
     function render(buttons) {
@@ -62,7 +64,7 @@ var VR = (function () {
         function has(r) { return at[r] !== undefined; }
         function key(r, cls, txt) {
             var i = at[r]; used[i] = 1;
-            return '<button class="k ' + (cls || '') + '" data-bs="' + i + '" title="' + esc(buttons[i].name) + '">' + esc(txt || ICON[r] || pretty(buttons[i].name)) + '</button>';
+            return '<button class="k ' + (cls || '') + '" data-bs="' + i + '" title="' + esc(buttons[i].name) + '">' + face(txt || ICON[r] || pretty(buttons[i].name)) + '</button>';
         }
         var h = '', top = [];
         ['source', 'mute'].forEach(function (r) { if (has(r)) top.push(key(r)); });

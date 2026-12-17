@@ -9,6 +9,8 @@ var IR_ICONS = {
     '▶': '<path class="f" d="M18 12L6 4.5v15z"/>',
     '+': '<path d="M12 5v14M5 12h14"/>',
     '−': '<path d="M5 12h14"/>',
+    '˄': '<path d="M6 15l6-6 6 6"/>',
+    '˅': '<path d="M6 9l6 6 6-6"/>',
     '⏯': '<path class="f" d="M3 5.5l8 6.5-8 6.5z"/><path d="M15 6v12M20 6v12"/>',
     '⏸': '<path d="M8 5v14M16 5v14"/>',
     '⏹': '<path class="f" d="M6 6h12v12H6z"/>',

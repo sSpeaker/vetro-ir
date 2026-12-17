@@ -4,6 +4,7 @@
 var fs = require('fs'), path = require('path'), irdb = require('../ir/irdb.js'), irp = require('../ir/irp.js'), dec = require('../ir/irp-decode.js');
 var list = require('../ir/irp-protocols.js');
 var DB = process.argv[2];
+if (!DB) { console.log('skipped: give the path of an irdb checkout (github.com/probonopd/irdb)'); process.exit(0); }
 var files = [];
 (function walk(d) { fs.readdirSync(d).forEach(function (n) { var p = path.join(d, n); if (fs.statSync(p).isDirectory()) walk(p); else if (/\.csv$/.test(n)) files.push(p); }); })(path.join(DB, 'codes'));
 var st = { files: files.length, buttons: 0, ok: 0, errors: {} }, sample = 0, back = 0, notBack = {};
