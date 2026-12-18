@@ -7,8 +7,10 @@ IR receiver and IR emitter:
   its own: click an empty cell to add one, drag it to move it, drag its corner to resize it (up to the full width and 6
   rows high); every move snaps to the grid and a button never overlaps another. A button has its own label or symbol,
   shape (rounded, square, round, pill) and colour, sends one saved code, and sends it from the TV or from the smart
-  remote (per button, or as the remote says). "Add all saved codes" fills the free cells. `ir/my-remotes.js`,
-  `ir/my-remotes.css`; kept in the Shard's config (up to 20 remotes of 150 buttons).
+  remote (per button, or as the remote says). A button can be set to repeat while it is held (volume, channels): it
+  is sent again as soon as the TV has answered the send before, not sooner than 450 ms after the press, in the
+  dashboard and on the phone page; a tap stays one send. "Add all saved codes" fills the free cells.
+  `ir/my-remotes.js`, `ir/my-remotes.css`; kept in the Shard's config (up to 20 remotes of 150 buttons).
 <img src="docs/phone-remote.png" alt="A remote from My remotes on an Android phone" width="270" align="right">
 
 - **A remote on a phone:** every remote also has its own page, `http://<tv>:8099/plugins/ir/api/r/<id>?k=<key>`
@@ -20,7 +22,19 @@ IR receiver and IR emitter:
   over HTTPS. Vetro sandboxes every Shard page and refuses requests from it (origin "null") on these addresses, so a
   key loads `r/<id>/press.js?k=<key>&b=<key index>` as a script (no Origin header); `k` is the remote's secret (20 hex
   digits, made when the remote is saved), so another web page cannot press its keys. Over plain `http://` the address,
-  and so the key, crosses the home network in clear text; behind an HTTPS proxy it does not.
+  and so the key, crosses the home network in clear text; behind an HTTPS proxy it does not. "New address" under the
+  remote makes a new key: the old address stops working at once.
+- **All remotes in one phone app:** with more than one remote, `r/all?k=<key>` is one page with a tab for each (the
+  last tab is remembered). It has its own key, also accepted for a key press of any remote, and its own "New address".
+- **Macros:** a saved code of the kind "Macro" sends up to 12 saved codes in a row, each followed by its own pause
+  (0 to 5 s). It is a code like any other: on a remote's button, on the Control center card, by name from another
+  device, from the TV or from the smart remote. It stops at the first step that fails and says which; a macro cannot
+  hold another macro, and macros run one at a time.
+- **Backup and sharing:** Export writes every code, macro and remote as one JSON text (no phone addresses); the codes
+  also as a Flipper `.ir` file of raw timings. Import takes either: a code that is here already (the same code, or the
+  same signal saved another way) is not added twice, a remote that is here unchanged is left alone, and an imported
+  remote gets its own address. In the dashboard the page is sandboxed and may not download: copy the text; "Save as a
+  file" shows when the page is opened on its own.
 - **Codes:** a library of named codes (protocol and value, or raw timings) with carrier and repeat count; send,
   edit, reorder, delete. The Control center card "IR remote" shows only the codes ticked under Card (up to seven,
   none at first); OK on a row sends that code from the TV, once.
@@ -252,8 +266,17 @@ browse and filter, a device as a remote, Add all, Find, the editor, a phone page
 the receiver stopping 1.4 s after Pause, search across the four databases, devices of Harmony, Xiaomi and irdb, Find,
 a phone page over HTTPS with a key press.
 
+0.16.0 (macros, keys that repeat while held, all remotes in one phone app, new addresses, export and import):
+`tests/shard.test.cjs` now has 104 checks (125 with `--net`) and passes on Node 4.4.7, 12.4.0 and 22. In a browser
+against `tests/dev-server.cjs`: a macro built, sent, saved, edited and run from a remote; a held key (7 sends in 2 s
+with the stand-in's 150 ms send, one send for a tap, one for a key that does not repeat, a macro never repeated);
+export, import of the export and of a Flipper `.ir` file through the file field; the app with all remotes with its
+tabs; a new address. On the S93: a macro of two codes with a 0.6 s pause sent and heard back by the TV's receiver; a
+held key on the phone page over HTTPS sent 4 times in 3 s (a send takes about 0.5 s there); the app with all remotes;
+the backup panel inside the dashboard's sandboxed frame (export, copy, a file read into the box).
+
 Not tested: other TV models, RC5/RC6 with a real device, learning from a real remote through the page, a TV with
-Node 4.4.
+Node 4.4, a held key on a real phone (only a browser's pointer).
 
 Live on the TV (0.3.x), each sent by the TV and decoded by the TV's own receiver with the same values:
 NEC1, Sony12, RC5, RC6, JVC, Samsung36, Denon, Sharp, Mitsubishi. RCA (58 kHz) was not heard by the TV's receiver.

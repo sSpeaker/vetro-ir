@@ -212,18 +212,69 @@ var steps = [
             ok(shard.card().rows.length === 1, 'a deleted code leaves the card');
         });
     }),
+    step('macros', function () {
+        var mid;
+        return call('POST', 'codes/save', { name: 'Evening', proto: 'MACRO', steps: [{ id: ids.sam, wait: 300 }, { id: ids.raw, wait: 0 }, { id: 'nope!', wait: 5 }, { id: ids.sam, wait: 99999 }] }).then(function (r) {
+            ok(r.json.ok && config.codes.filter(function (c) { return c.proto === 'MACRO'; })[0].steps.length === 3, 'a macro is saved; a step without a valid code id is dropped: ' + JSON.stringify(r.json).slice(0, 80));
+            mid = r.json.id;
+            var m = config.codes.filter(function (c) { return c.id === mid; })[0];
+            ok(m.steps[0].wait === 300 && m.steps[2].wait === 0, 'a pause out of range is reset');
+            executed = [];
+            var t0 = Date.now();
+            return call('POST', 'send', { id: mid }).then(function (r2) {
+                var took = Date.now() - t0, sends = executed.filter(function (c) { return /irtool\.dll send/.test(c); });
+                ok(r2.json.ok && r2.json.steps === 3 && sends.length === 3, 'a macro sends its codes: ' + JSON.stringify(r2.json));
+                ok(/send 38000 /.test(sends[0]) && took >= 290 && took < 3000, 'in order, with the pause between them (' + took + ' ms)');
+            });
+        }).then(function () {
+            return call('POST', 'codes/save', { name: 'Nested', proto: 'MACRO', steps: [{ id: mid, wait: 0 }] });
+        }).then(function (r) {
+            var nid = r.json.id;
+            return call('POST', 'send', { id: nid }).then(function (r2) {
+                ok(r2.json.ok === false && /step 1/.test(r2.json.note), 'a macro inside a macro is not run: ' + r2.json.note);
+                return call('POST', 'codes/delete', { id: nid });
+            });
+        }).then(function () {
+            return call('POST', 'codes/save', { name: 'Empty', proto: 'MACRO', steps: [] });
+        }).then(function (r) {
+            ok(r.code === 400, 'a macro without steps is refused');
+            var many = [];
+            for (var i = 0; i < 13; i++) many.push({ id: ids.sam, wait: 0 });
+            return call('POST', 'codes/save', { name: 'Long', proto: 'MACRO', steps: many });
+        }).then(function (r) {
+            ok(r.code === 400 && /at most/.test(r.json.error), 'a macro with 13 steps is refused');
+            failSend = true; executed = [];
+            return call('POST', 'send', { id: mid });
+        }).then(function (r) {
+            failSend = false;
+            ok(r.json.ok === false && /step 1 \(Sam power\)/.test(r.json.note) && executed.length === 1, 'a macro stops at the step that fails and names it: ' + r.json.note);
+            executed = [];
+            return call('POST', 'rc/send', { id: mid });
+        }).then(function (r) {
+            ok(r.json.ok && r.json.steps === 3 && executed.filter(function (c) { return /0x20, 0x10/.test(c); }).length === 6, 'a macro from the smart remote presses and releases each code: ' + JSON.stringify(r.json));
+            return call('POST', 'codes/card', { ids: [mid] });
+        }).then(function (r) {
+            ok(r.json.card.length === 1 && shard.card().rows[0].label === 'Evening', 'a macro can sit on the card');
+            executed = [];
+            return shard.cardSelect(mid);
+        }).then(function (r) {
+            ok(r.ok && executed.length === 3, 'and OK on its row runs it');
+            ids.macro = mid;
+        });
+    }),
     step('my remotes and phone pages', function () {
         var rid, key;
         return call('POST', 'remotes/save', { remote: { name: 'Test <b>', cols: 3, via: 'tv', buttons: [
-            { x: 0, y: 0, w: 1, h: 1, code: ids.sam, label: 'Power', glyph: '⏻', shape: 'circle', color: 'red' },
+            { x: 0, y: 0, w: 1, h: 1, code: ids.sam, label: 'Power', glyph: '⏻', shape: 'circle', color: 'red', hold: true },
             { x: 0, y: 0, w: 2, h: 1, code: ids.raw },                         // overlaps: dropped
             { x: 2, y: 0, w: 2, h: 1, code: ids.raw },                         // leaves the grid: dropped
             { x: 1, y: 1, w: 2, h: 2, code: ids.raw, via: 'remote', shape: 'bogus', color: 'pink' },
-            { x: 0, y: 3, w: 1, h: 1, code: '' }] } }).then(function (r) {
+            { x: 0, y: 3, w: 1, h: 1, code: '', hold: 'yes' }] } }).then(function (r) {
             ok(r.json.ok && /^r[a-z0-9]+$/.test(r.json.id) && /^[0-9a-f]{20}$/.test(r.json.key), 'a remote gets an id and a key');
             rid = r.json.id; key = r.json.key;
             var saved = config.remotes[0];
             ok(saved.buttons.length === 3 && saved.buttons[1].shape === 'rounded' && saved.buttons[1].color === '', 'buttons off the grid or overlapping are dropped, unknown shapes and colours reset');
+            ok(saved.buttons[0].hold === true && saved.buttons[2].hold === undefined, 'only a true "repeat while held" is kept');
             return call('POST', 'remotes/save', { remote: { id: rid, name: 'Test', cols: 3, via: 'tv', key: '00000000000000000000', buttons: saved.buttons } });
         }).then(function (r) {
             ok(r.json.key === key, 'saving again keeps the key, whatever the page sends');
@@ -236,6 +287,7 @@ var steps = [
             var m = /<script>([\s\S]*)<\/script>/.exec(r.body), good = true;
             try { new Function(m[1]); } catch (e) { good = false; console.log('  ' + e.message); }
             ok(good, 'its script parses');
+            ok(/"hold":true/.test(r.body) && r.body.indexOf('"macro":{"' + ids.macro + '":1}') > 0, 'the phone page knows which keys repeat and which codes are macros');
             return call('GET', 'r/' + rid + '.webmanifest?k=' + key);
         }).then(function (r) {
             ok(r.json && r.json.display === 'standalone' && r.json.icons.length === 2 && r.json.start_url === rid + '?k=' + key, 'the manifest');
@@ -268,6 +320,95 @@ var steps = [
         }).then(function (r) {
             ok(r.json.ok === true, 'sending from the remote: ' + JSON.stringify(r.json));
             ok(!executed.some(function (c) { return /0x22/.test(c); }), 'codes already in the remote are not loaded again');
+        });
+    }),
+    step('all remotes in one app, new addresses', function () {
+        var a, b2, appKey, keyA;
+        return call('POST', 'remotes/save', { remote: { name: 'Living room', cols: 3, via: 'tv', buttons: [{ x: 0, y: 0, w: 1, h: 1, code: ids.sam }] } }).then(function (r) {
+            a = r.json.id; keyA = r.json.key; appKey = r.json.appKey;
+            ok(/^[0-9a-f]{20}$/.test(appKey) && appKey !== keyA, 'the app with all remotes has a key of its own');
+            return call('POST', 'remotes/save', { remote: { name: 'Bedroom', cols: 2, via: 'tv', buttons: [{ x: 0, y: 0, w: 1, h: 1, code: ids.macro }] } });
+        }).then(function (r) {
+            b2 = r.json.id;
+            return call('GET', 'r/all?k=' + keyA);
+        }).then(function (r) {
+            ok(r.code === 403, 'a remote\'s own key does not open the app with all of them');
+            return call('GET', 'r/all?k=' + appKey);
+        }).then(function (r) {
+            ok(r.code === 200 && /"name":"Living room"/.test(r.body) && /"name":"Bedroom"/.test(r.body) && /<title>Remotes<\/title>/.test(r.body), 'the app page holds every remote');
+            var m = /<script>([\s\S]*)<\/script>/.exec(r.body), good = true;
+            try { new Function(m[1]); } catch (e) { good = false; console.log('  ' + e.message); }
+            ok(good, 'its script parses');
+            return call('GET', 'r/all.webmanifest?k=' + appKey);
+        }).then(function (r) {
+            ok(r.json && r.json.name === 'Remotes' && r.json.start_url === 'all?k=' + appKey, 'its manifest');
+            return call('GET', 'r/all-192.png');
+        }).then(function (r) {
+            ok(Buffer.isBuffer(r.body) && r.body.slice(1, 4).toString('ascii') === 'PNG', 'its icon');
+            executed = [];
+            return call('GET', 'r/' + b2 + '/press.js?k=' + appKey + '&b=0&n=4');
+        }).then(function (r) {
+            ok(/"ok":true/.test(r.body) && executed.length === 3, 'a press from the app runs the remote\'s key (here a macro of three codes)');
+            return call('POST', 'remotes/newkey', { id: a });
+        }).then(function (r) {
+            ok(r.json.ok && r.json.key !== keyA, 'a remote gets a new address');
+            var fresh = r.json.key;
+            return call('GET', 'r/' + a + '?k=' + keyA).then(function (old) {
+                ok(old.code === 403, 'its old address stops working');
+                return call('GET', 'r/' + a + '?k=' + fresh);
+            });
+        }).then(function (r) {
+            ok(r.code === 200, 'the new one works');
+            return call('POST', 'remotes/newkey', { id: 'all' });
+        }).then(function (r) {
+            ok(r.json.key !== appKey, 'the app gets a new address');
+            return call('GET', 'r/all?k=' + appKey);
+        }).then(function (r) {
+            ok(r.code === 403, 'and its old one stops working');
+            return call('POST', 'remotes/newkey', { id: 'zzz' });
+        }).then(function (r) { ok(r.code === 400, 'no new address for a remote that is not there'); });
+    }),
+    step('export and import', function () {
+        var dump, before;
+        return call('GET', 'export').then(function (r) {
+            dump = r.json; before = { codes: config.codes.length, remotes: config.remotes.length };
+            ok(dump.format === 'vetro-ir' && dump.codes.length === before.codes && dump.remotes.length === 2 && JSON.stringify(dump).indexOf('"key"') < 0, 'the export holds codes and remotes, and no phone address');
+            return call('POST', 'import', { text: JSON.stringify(dump) });
+        }).then(function (r) {
+            ok(r.json.codes === 0 && r.json.same === before.codes && r.json.remotes === 0 && r.json.sameRemotes === 2 && config.remotes.length === 2, 'importing it again adds nothing twice: ' + JSON.stringify(r.json));
+            var other = JSON.parse(JSON.stringify(dump));
+            other.remotes[0].buttons.push({ x: 2, y: 2, w: 1, h: 1, code: ids.sam });
+            return call('POST', 'import', { data: other });
+        }).then(function (r) {
+            var copies = config.remotes.filter(function (x) { return / 2$/.test(x.name); });
+            ok(r.json.remotes === 1 && copies.length === 1 && copies[0].buttons[0].code === ids.sam && /^[0-9a-f]{20}$/.test(copies[0].key), 'a remote that differs comes as a copy with its own address and its buttons\' codes');
+            // empty the library, then bring it back
+            var chain = Promise.resolve();
+            config.codes.forEach(function (c) { chain = chain.then(function () { return call('POST', 'codes/delete', { id: c.id }); }); });
+            config.remotes.forEach(function (x) { chain = chain.then(function () { return call('POST', 'remotes/delete', { id: x.id }); }); });
+            return chain;
+        }).then(function () {
+            ok(config.codes.length === 0 && config.remotes.length === 0, 'the library is empty');
+            return call('POST', 'import', { text: JSON.stringify(dump) });
+        }).then(function (r) {
+            ok(r.json.codes === before.codes && r.json.remotes === 2 && r.json.skipped.length === 0, 'the export brings everything back: ' + JSON.stringify(r.json));
+            var macro = config.codes.filter(function (c) { return c.proto === 'MACRO'; })[0], bed = config.remotes.filter(function (x) { return x.name === 'Bedroom'; })[0];
+            var sam = config.codes.filter(function (c) { return c.name === 'Sam power'; })[0];
+            ok(macro && macro.steps.length === 3 && macro.steps[0].id === sam.id && sam.id !== ids.sam, 'a macro\'s steps point at the new codes');
+            ok(bed && bed.buttons[0].code === macro.id, 'and a button at its new macro');
+            ids.sam = sam.id;
+            return call('GET', 'export?as=flipper');
+        }).then(function (r) {
+            ok(/^Filetype: IR signals file/.test(r.body) && (r.body.match(/\ntype: raw\n/g) || []).length === config.codes.length - 1, 'the Flipper export has every code but the macro as raw timings');
+            return call('POST', 'import', { text: r.body });
+        }).then(function (r) {
+            ok(r.json.codes === 0 && r.json.same >= 1 && r.json.skipped.length === 0, 'importing the Flipper file finds its raw codes here already: ' + JSON.stringify(r.json));
+            return call('POST', 'import', { text: 'Filetype: IR signals file\nVersion: 1\n#\nname: Power\ntype: parsed\nprotocol: NEC\naddress: 07 00 00 00\ncommand: 02 00 00 00\n#\nname: Odd\ntype: parsed\nprotocol: Nope\naddress: 00 00 00 00\ncommand: 00 00 00 00\n' });
+        }).then(function (r) {
+            ok(r.json.codes === 1 && r.json.skipped.length === 1, 'a Flipper file adds what it can and names the rest: ' + JSON.stringify(r.json));
+            return call('POST', 'import', { text: 'hello' });
+        }).then(function (r) {
+            ok(r.code === 400 && /neither/.test(r.json.error), 'other text is refused');
         });
     }),
     step('sniffer and odd input', function () {
