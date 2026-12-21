@@ -164,7 +164,7 @@ var MR = (function () {
         if (!t || t === this) return;
         if (!editing) {
             var b0 = cur.buttons[+t.getAttribute('data-mb')];
-            if (b0) { held = { b: b0, t: Date.now(), busy: false }; press(b0); }
+            if (b0) { held = { b: b0, t: Date.now(), busy: false, n: 0 }; press(b0); }
             return;
         }
         if (t.getAttribute('data-cx') !== null) {           // empty cell: a new 1x1 button there
@@ -211,7 +211,7 @@ var MR = (function () {
         function next(ok) {
             if (!held || held.b !== b) return;
             held.busy = false;
-            if (!ok || !b.hold || c.proto === 'MACRO') return;
+            if (!ok || !b.hold || c.proto === 'MACRO' || ++held.n >= 60) return;      // at most 60 sends for one hold
             setTimeout(function () { if (held && held.b === b && !held.busy) press(b); }, Math.max(60, 450 - (Date.now() - held.t)));
         }
         api.post(via === 'remote' ? 'rc/send' : 'send', { id: c.id }).then(function (r) {
@@ -262,7 +262,8 @@ var MR = (function () {
         var g = $('mrgrid');
         if (window.PointerEvent) { g.onpointerdown = down; g.onpointermove = move; g.onpointerup = up; g.onpointercancel = up; }
         else { g.onmousedown = down; document.addEventListener('mousemove', move); document.addEventListener('mouseup', up); }
-        ['pointerup', 'pointercancel', 'mouseup', 'blur'].forEach(function (ev) { window.addEventListener(ev, release); });
+        ['pointerup', 'pointercancel', 'mouseup', 'blur', 'pagehide'].forEach(function (ev) { window.addEventListener(ev, release); });
+        document.addEventListener('visibilitychange', function () { if (document.hidden) release(); });
         $('mrs').onchange = function () { editing = false; pick(this.value); };
         $('mrnew').onclick = create;
         $('mredit').onclick = function () { editing = !editing; sel = null; if (!editing && saveTimer) { clearTimeout(saveTimer); save(); } draw(); };

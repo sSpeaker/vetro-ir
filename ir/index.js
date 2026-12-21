@@ -41,7 +41,8 @@ function httpsGet(url, headers, onResponse) {
     return https.get({ hostname: u.hostname, port: u.port || 443, path: u.path, headers: headers }, onResponse);
 }
 
-var MAX_CODES = 300, MAX_VALUES = 1024, MAX_LOG = 600, DUTY = 33, DEFAULT_HZ = 38000, BODY_MAX = 2 * 1048576;
+var MAX_CODES = 300, MAX_VALUES = 1024, MAX_LOG = 600, DUTY = 33, DEFAULT_HZ = 38000;
+var BODY_MAX = 65536, BODY_BIG = 2 * 1048576;   // a request body; BODY_BIG only where a whole device or library comes in
 var MAX_STEPS = 12, MAX_WAIT = 5000;   // a macro: at most this many codes, and this long a pause (ms) after each
 var KEEPALIVE_MS = 20000;        // the helper stops when the page has not asked for the log for this long
 var ECHO_MS = 900;               // a frame the TV hears this soon after its own send is its own signal
@@ -1060,10 +1061,14 @@ module.exports = function (ctx) {
     }
 
     // ---- send ----
-    var sending = Promise.resolve();
+    // life goes up at every stop(): a send or a macro step that was queued or waiting before it does not run after it.
+    // It is a count, not a flag, so start() has nothing to reset.
+    var sending = Promise.resolve(), life = 0, STOPPED = 'The Shard was stopped';
     function sendRaw(raw, hz) {
         hz = cleanHz(hz);
+        var born = life;
         var job = sending.then(function () {
+            if (born !== life) return { ok: false, note: STOPPED };
             var from = Date.now();
             sends.push({ from: from, to: from + 10000 });
             if (sends.length > 20) sends.shift();
@@ -1096,27 +1101,56 @@ module.exports = function (ctx) {
         return sendRaw(raw, c.hz);
     }
     // A macro: its codes one after another through one(code), each followed by its pause. It stops at the first
-    // step that fails and says which. Macros run one at a time.
-    var macros = Promise.resolve();
+    // step that fails and says which. Macros run one at a time; one that is running or waiting its turn is not
+    // started a second time (a second press of "everything on" must not switch everything off again).
+    var macros = Promise.resolve(), running = {}, waits = [];
     function byId(id) { for (var i = 0; i < cfg.codes.length; i++) if (cfg.codes[i].id === id) return cfg.codes[i]; return null; }
+    // Why a macro cannot be saved or run, or '': every step has to be a saved code that is not a macro itself.
+    // checkCode() cannot tell: it looks at one code alone, also while the library is still being read.
+    function macroProblem(m) {
+        for (var k = 0; k < m.steps.length; k++) {
+            var c = byId(m.steps[k].id);
+            if (!c) return 'step ' + (k + 1) + ': its code is not in the library';
+            if (c.proto === 'MACRO') return 'step ' + (k + 1) + ': \u201c' + c.name + '\u201d is a macro, and a macro cannot hold another macro';
+        }
+        return '';
+    }
+    function pause(ms) {                       // ends early when the Shard stops
+        return new Promise(function (go) {
+            var w = { go: go };
+            w.timer = setTimeout(function () { waits.splice(waits.indexOf(w), 1); go(); }, ms);
+            waits.push(w);
+        });
+    }
+    function stopSending() {
+        life++;
+        waits.splice(0).forEach(function (w) { clearTimeout(w.timer); w.go(); });
+    }
     function runMacro(m, one) {
+        var problem = macroProblem(m), born = life, key = m.id || '';
+        if (problem) return Promise.resolve({ ok: false, note: problem });
+        if (key && running[key]) return Promise.resolve({ ok: false, busy: true, note: '\u201c' + m.name + '\u201d is running already' });
+        if (key) running[key] = 1;
         var job = macros.then(function () {
             var chain = Promise.resolve({ ok: true }), sent = 0;
             m.steps.forEach(function (st, k) {
                 chain = chain.then(function (r) {
                     if (!r.ok) return r;
+                    if (born !== life) return { ok: false, note: STOPPED };
                     var c = byId(st.id);
-                    if (!c || c.proto === 'MACRO') return { ok: false, note: 'step ' + (k + 1) + ': its code is not in the library any more' };
+                    if (!c || c.proto === 'MACRO') return { ok: false, note: 'step ' + (k + 1) + ': its code was removed or changed while the macro ran' };
                     return one(c).then(function (r2) {
-                        if (!r2.ok) return { ok: false, note: 'step ' + (k + 1) + ' (' + c.name + '): ' + (r2.note || 'failed') };
+                        if (!r2.ok) return { ok: false, note: r2.note === STOPPED ? STOPPED : 'step ' + (k + 1) + ' (' + c.name + '): ' + (r2.note || 'failed') };
                         sent++;
                         if (!st.wait || k === m.steps.length - 1) return r2;
-                        return new Promise(function (go) { setTimeout(function () { go(r2); }, st.wait); });
+                        return pause(st.wait).then(function () { return born === life ? r2 : { ok: false, note: STOPPED }; });
                     });
                 });
             });
             return chain.then(function (r) { return r.ok ? { ok: true, steps: sent } : { ok: false, note: r.note, steps: sent }; });
         });
+        function done() { if (key) delete running[key]; }
+        job.then(done, done);
         macros = job.then(function () {}, function () {});
         return job;
     }
@@ -1151,6 +1185,7 @@ module.exports = function (ctx) {
         }
         function take(x) {                      // one code into the library: its id there, or null
             var r = checkCode(x);
+            if (!r.error && r.code.proto === 'MACRO') r.error = macroProblem(r.code);
             if (r.error || !r.code.name) { res.skipped.push((cleanName(x && x.name) || 'a code') + ': ' + (r.error || 'no name')); return null; }
             for (var i = 0; i < cfg.codes.length; i++) if (sameCode(cfg.codes[i], r.code)) { res.same++; return cfg.codes[i].id; }
             // the same signal saved another way (a protocol code here, raw timings in the file): compare what is sent
@@ -1293,7 +1328,9 @@ module.exports = function (ctx) {
         return c.proto === 'MACRO' ? runMacro(c, rcSendOne) : rcSendOne(c);
     }
     function rcSendOne(c) {
+        var born = life;
         var job = rcSending.then(function () {
+            if (born !== life) return { ok: false, note: STOPPED };
             return rcState().then(function (st) {
                 if (!st.address) return { ok: false, note: st.note };
                 if (!st.connected) return { ok: false, note: 'The remote is asleep: press any key on it, then send again within a few seconds' };
@@ -1415,17 +1452,20 @@ module.exports = function (ctx) {
             'function size(){var w=$("g").clientWidth,c=(w-12*(R.cols-1))/R.cols;$("g").style.gridTemplateColumns="repeat("+R.cols+",1fr)";$("g").style.gridAutoRows=Math.round(Math.min(c,88)*0.82)+"px"}' +
             'function blink(){var l=$("led");l.className="led on";setTimeout(function(){l.className="led"},140)}' +
             // A key set to repeat sends again and again while it is held: the first time 450 ms after the touch, then
-            // as soon as the TV has answered. Letting go stops it, and the click that follows is not a press.
+            // as soon as the TV has answered. Letting go stops it, and the click that ends a press that repeated is
+            // not a press of its own (SKIP), however late it comes.
             'var H=null,SKIP=0;' +
-            '$("g").onpointerdown=function(e){var t=e.target;while(t&&t!==this&&!t.getAttribute("data-k"))t=t.parentNode;if(t&&t!==this){t.className+=" down";if(navigator.vibrate)navigator.vibrate(12);' +
-            'var k=+t.getAttribute("data-k"),b=R.buttons[k];if(b.hold&&R.names[b.code]&&!R.macro[b.code]){var h=H={k:k,rep:false};h.timer=setTimeout(function(){if(H===h){h.rep=true;fire(k,function(){again(h)})}},450)}}};' +
-            'function again(h){if(H===h)setTimeout(function(){if(H===h)fire(h.k,function(){again(h)})},60)}' +
-            'document.onpointerup=document.onpointercancel=function(){[].forEach.call(document.querySelectorAll(".down"),function(b){b.className=b.className.replace(" down","")});' +
-            'if(H){clearTimeout(H.timer);if(H.rep)SKIP=Date.now();H=null}};$("g").oncontextmenu=function(e){e.preventDefault()};' +
+            '$("g").onpointerdown=function(e){var t=e.target;while(t&&t!==this&&!t.getAttribute("data-k"))t=t.parentNode;if(t&&t!==this){SKIP=0;t.className+=" down";if(navigator.vibrate)navigator.vibrate(12);' +
+            'var k=+t.getAttribute("data-k"),b=R.buttons[k];if(b.hold&&R.names[b.code]&&!R.macro[b.code]){var h=H={k:k,rep:false,n:0};h.timer=setTimeout(function(){if(H===h){h.rep=true;SKIP=1;fire(k,function(){again(h)})}},450)}}};' +
+            // at most 60 sends for one hold; the page going to the background or losing focus lets the key go
+            'function again(h){if(H===h&&++h.n<60)setTimeout(function(){if(H===h)fire(h.k,function(){again(h)})},60)}' +
+            'function letGo(){[].forEach.call(document.querySelectorAll(".down"),function(b){b.className=b.className.replace(" down","")});' +
+            'if(H){clearTimeout(H.timer);H=null}}document.onpointerup=document.onpointercancel=letGo;window.onblur=letGo;window.onpagehide=letGo;' +
+            'document.onvisibilitychange=function(){if(document.hidden)letGo()};$("g").oncontextmenu=function(e){e.preventDefault()};' +
             'function draw(){var h="";R.buttons.forEach(function(b,k){var n=R.names[b.code]||"",t=b.glyph||b.label||n||"?";' +
             'h+="<button type=button class=\\"mrb mr-"+b.shape+(b.color?" mrc-"+b.color:"")+(n?"":" mrnone")+"\\" data-k="+k+" style=\\"grid-column:"+(b.x+1)+" / span "+b.w+";grid-row:"+(b.y+1)+" / span "+b.h+"\\">"+(b.glyph&&irIcon(b.glyph)?irIcon(b.glyph):"<span class=\\"mrl"+(b.glyph?" mrg":"")+(b.w===1&&t.length>4?" mrsm":"")+"\\">"+esc(t)+"</span>")+"</button>"});$("g").innerHTML=h}' +
             'function say(t,c){$("m").innerHTML=c?"<span class="+c+">"+esc(t)+"</span>":esc(t)}' +
-            '$("g").onclick=function(e){var t=e.target;while(t&&t!==this&&!t.getAttribute("data-k"))t=t.parentNode;if(!t||t===this)return;if(Date.now()-SKIP<500)return;fire(+t.getAttribute("data-k"))};' +
+            '$("g").onclick=function(e){var t=e.target;while(t&&t!==this&&!t.getAttribute("data-k"))t=t.parentNode;if(!t||t===this)return;if(SKIP){SKIP=0;return}fire(+t.getAttribute("data-k"))};' +
             // one press of key k; then() runs after the TV said it was sent
             'function fire(k,then){var b=R.buttons[k],n=R.names[b.code];' +
             'if(!n){say("No code on this button","err");return}var via=b.via||R.via;blink();' +
@@ -1523,7 +1563,7 @@ module.exports = function (ctx) {
         '<div class="wide"><div id="mrgrid"></div></div><div id="mrprops"></div><p id="mrmsg" class="msg" aria-live="polite"></p><p id="mrapp" class="note"></p></div>' +
 
         '<div class="panel"><h2>Codes</h2>' +
-        '<p class="note">Send goes out of the TV\'s own IR emitter, so the device has to see the TV. The Control center card "IR remote" shows the codes ticked under Card (up to seven); OK on a row sends that code from the TV. ' +
+        '<p class="note">Send goes out of the TV\'s own IR emitter, so the device has to see the TV. The Control center card "IR remote" shows the codes ticked under Card (up to seven); OK on a row sends that code from the TV, or starts that macro (OK again while it runs does nothing). ' +
         'From another device: <span class="mono">POST send?name=&lt;name&gt;</span> on this Shard\'s address. ' +
         'Remote sends the code from the Samsung smart remote instead (its universal-remote memory, loaded over Bluetooth when the codes change): it reaches devices the TV cannot see. The remote listens only for a few seconds after a key press: press any key on it first. <span class="mono">POST rc/send?name=</span></p>' +
         '<div class="wide"><table id="tb"><tr><td class="muted">Loading&hellip;</td></tr></table></div><p id="tmsg" class="msg" aria-live="polite"></p></div>' +
@@ -1760,12 +1800,11 @@ module.exports = function (ctx) {
         res.writeHead(code || 200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
         res.end(JSON.stringify(body));
     }
-    function readJson(req) {
+    function readJson(req, max) {
         return new Promise(function (resolve, reject) {
             var s = '';
             req.setEncoding('utf8');
-            // "Add all" of a device with long raw codes (an air conditioner) is several hundred KB
-            req.on('data', function (d) { s += d; if (s.length > BODY_MAX) { reject(new Error('Body too large')); if (req.destroy) req.destroy(); } });
+            req.on('data', function (d) { s += d; if (s.length > (max || BODY_MAX)) { reject(new Error('Body too large')); if (req.destroy) req.destroy(); } });
             req.on('end', function () { try { resolve(s ? JSON.parse(s) : {}); } catch (e) { reject(new Error('Invalid JSON')); } });
             req.on('error', reject);
         });
@@ -1792,30 +1831,57 @@ module.exports = function (ctx) {
     }
     function publicCfg() { return { codes: cfg.codes, sniffer: cfg.sniffer, remotes: cfg.remotes, card: cfg.card, appKey: cfg.appKey, protocols: ir.info(), irp: irpInfo() }; }
     // An answer carries rev: the page that made the change keeps what it shows, any other page reloads.
-    function handle(req, res, fn) {
+    function handle(req, res, fn, max) {
         var was = rev;
-        readJson(req).then(fn).then(function (r) {
+        readJson(req, max).then(fn).then(function (r) {
             if (r && typeof r === 'object' && r.rev === undefined) { r.rev = rev; r.revWas = was; }
             json(res, r);
         }, function (e) { json(res, { ok: false, error: e.message, note: e.message }, 400); });
+    }
+
+    // The card's rows: a macro that is running says so, one that failed says why (in the card's note).
+    var cardFailed = {};
+    function cardRows(on) {
+        var note = '';
+        var rows = on.map(function (c) {
+            var bad = cardFailed[c.id];
+            if (bad && !note) note = c.name + ': ' + bad;
+            return { id: c.id, label: c.name, value: running[c.id] ? 'Running\u2026' : bad ? 'Failed' : c.proto === 'MACRO' ? 'Run' : 'Send' };
+        });
+        var out = { title: 'IR remote', rows: rows };
+        if (note) out.note = note;
+        return out;
     }
 
     load();
 
     return {
         start: function () { load(); stopListening(); try { unpack(); } catch (e) { /* reported when the page starts the receiver */ } },
-        stop: function () { stopListening(); if (packReq) { packReq.abort(); packReq = null; } },
+        // stop: the receiver, a running download, and every send or macro that is queued or waiting between steps
+        stop: function () { stopListening(); stopSending(); if (packReq) { packReq.abort(); packReq = null; } },
         status: function () { load(); return { codes: cfg.codes.length, receiver: receiverState().state }; },
         card: function () {
             load();
             var on = cardCodes();
             if (!on.length) return { title: 'IR remote', rows: [{ id: 'none', label: 'No codes on this card', value: '' }], note: 'Tick Card next to up to seven codes in the IR remote tab of the Vetro dashboard' };
-            return { title: 'IR remote', rows: on.map(function (c) { return { id: c.id, label: c.name, value: 'Send' }; }) };
+            return cardRows(on);
         },
         cardSelect: function (rowId) {
             load();
             // only a code the user put on the card
             if (cfg.card.indexOf(String(rowId)) < 0) return Promise.resolve({ ok: true });
+            var c = find(rowId);
+            if (c && c.proto === 'MACRO') {
+                // A macro can take a minute and the card has 10 seconds: it is started and runs on its own. OK on its
+                // row while it runs is ignored. How it ended shows on the row until the next press.
+                if (!running[c.id]) {
+                    delete cardFailed[c.id];
+                    runMacro(c, sendOne).then(function (r) { if (!r.ok && !r.busy) cardFailed[c.id] = r.note || 'failed'; }, function (e) { cardFailed[c.id] = String(e && e.message || e); });
+                }
+                var now = cardRows(cardCodes());
+                return Promise.resolve({ ok: true, note: now.note, rows: now.rows });
+            }
+            delete cardFailed[String(rowId)];
             return send({ id: rowId });
         },
         // GET ui | GET config | POST config {sniffer} | GET log?from=N[&listen=0] | POST log/stop
@@ -1864,6 +1930,12 @@ module.exports = function (ctx) {
                     var c = r.code, old = b.id ? find(b.id) : null;
                     if (b.id && !old) throw new Error('that code is gone');
                     if (!c.name) throw new Error('give it a name');
+                    if (c.proto === 'MACRO') {
+                        var problem = macroProblem(c), user = null;
+                        if (problem) throw new Error(problem);
+                        if (old) cfg.codes.forEach(function (m) { if (m.proto === 'MACRO' && m !== old && m.steps.some(function (st) { return st.id === old.id; })) user = m; });
+                        if (user) throw new Error('this code is a step of the macro \u201c' + user.name + '\u201d, so it cannot become a macro itself');
+                    }
                     var clash = find(c.name);
                     if (clash && clash !== old) throw new Error('"' + c.name + '" is taken');
                     if (old) { c.id = old.id; cfg.codes[cfg.codes.indexOf(old)] = c; }
@@ -1882,6 +1954,7 @@ module.exports = function (ctx) {
                     var added = 0, skipped = [];
                     (b.codes && b.codes.length ? b.codes : []).forEach(function (x) {
                         var r = checkCode(x);
+                        if (!r.error && r.code.proto === 'MACRO') r.error = macroProblem(r.code);
                         if (r.error || !r.code.name) { skipped.push((x && x.name) + ': ' + (r.error || 'no name')); return; }
                         if (cfg.codes.some(function (c) { return sameCode(c, r.code); })) { skipped.push(r.code.name + ': already in your codes'); return; }
                         if (cfg.codes.length >= MAX_CODES) { skipped.push(r.code.name + ': the library is full'); return; }
@@ -1891,7 +1964,7 @@ module.exports = function (ctx) {
                     });
                     save();
                     return { ok: true, added: added, skipped: skipped, codes: cfg.codes };
-                });
+                }, BODY_BIG);                 // a whole device with long raw codes (an air conditioner)
                 return true;
             }
             if (sub === 'db/index' && get) {
@@ -1997,7 +2070,7 @@ module.exports = function (ctx) {
                 return true;
             }
             if (sub === 'import' && post) {
-                handle(req, res, function (b) { load(); var r = importData(b); save(); return r; });
+                handle(req, res, function (b) { load(); var r = importData(b); save(); return r; }, BODY_BIG);
                 return true;
             }
             if (sub === 'remotes/delete' && post) {

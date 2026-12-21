@@ -229,11 +229,22 @@ var steps = [
         }).then(function () {
             return call('POST', 'codes/save', { name: 'Nested', proto: 'MACRO', steps: [{ id: mid, wait: 0 }] });
         }).then(function (r) {
-            var nid = r.json.id;
-            return call('POST', 'send', { id: nid }).then(function (r2) {
-                ok(r2.json.ok === false && /step 1/.test(r2.json.note), 'a macro inside a macro is not run: ' + r2.json.note);
-                return call('POST', 'codes/delete', { id: nid });
-            });
+            ok(r.code === 400 && /is a macro, and a macro cannot hold another macro/.test(r.json.error), 'a macro that holds a macro is refused when it is saved: ' + r.json.error);
+            return call('POST', 'codes/save', { name: 'Gone', proto: 'MACRO', steps: [{ id: 'zzzz99', wait: 0 }] });
+        }).then(function (r) {
+            ok(r.code === 400 && /not in the library/.test(r.json.error), 'and one whose step is no saved code: ' + r.json.error);
+            return call('POST', 'codes/save', { id: mid, name: 'Evening', proto: 'MACRO', steps: [{ id: mid, wait: 0 }] });
+        }).then(function (r) {
+            ok(r.code === 400, 'a macro cannot hold itself');
+            return call('POST', 'codes/save', { id: ids.sam, name: 'Sam power', proto: 'MACRO', steps: [{ id: ids.raw, wait: 0 }] });
+        }).then(function (r) {
+            ok(r.code === 400 && /is a step of the macro/.test(r.json.error), 'a code that is a step of a macro cannot become a macro: ' + r.json.error);
+            return call('POST', 'send', { code: { proto: 'MACRO', steps: [{ id: mid, wait: 0 }] } });
+        }).then(function (r) {
+            ok(r.json.ok === false && /cannot hold another macro/.test(r.json.note), 'an unsaved macro of a macro is not run either');
+            return call('POST', 'codes/addmany', { codes: [{ name: 'Nested 2', proto: 'MACRO', steps: [{ id: mid, wait: 0 }] }] });
+        }).then(function (r) {
+            ok(r.json.added === 0 && r.json.skipped.length === 1, 'nor added with other codes');
         }).then(function () {
             return call('POST', 'codes/save', { name: 'Empty', proto: 'MACRO', steps: [] });
         }).then(function (r) {
@@ -252,13 +263,58 @@ var steps = [
             return call('POST', 'rc/send', { id: mid });
         }).then(function (r) {
             ok(r.json.ok && r.json.steps === 3 && executed.filter(function (c) { return /0x20, 0x10/.test(c); }).length === 6, 'a macro from the smart remote presses and releases each code: ' + JSON.stringify(r.json));
+            // the same macro twice: the second request is refused while the first runs
+            executed = [];
+            var first = call('POST', 'send', { id: mid }), second = call('POST', 'send', { id: mid });
+            return Promise.all([first, second]);
+        }).then(function (both) {
+            ok(both[0].json.ok && both[1].json.ok === false && both[1].json.busy === true && executed.length === 3, 'a macro that is running is not started a second time: ' + both[1].json.note);
             return call('POST', 'codes/card', { ids: [mid] });
         }).then(function (r) {
-            ok(r.json.card.length === 1 && shard.card().rows[0].label === 'Evening', 'a macro can sit on the card');
+            var card = shard.card();
+            ok(r.json.card.length === 1 && card.rows[0].label === 'Evening' && card.rows[0].value === 'Run', 'a macro can sit on the card');
             executed = [];
-            return shard.cardSelect(mid);
+            var t0 = Date.now();
+            return Promise.resolve(shard.cardSelect(mid)).then(function (r2) {
+                ok(r2.ok && Date.now() - t0 < 100 && r2.rows && r2.rows[0].value === 'Running\u2026', 'OK on its row answers at once and the row says it runs (' + (Date.now() - t0) + ' ms)');
+                return Promise.resolve(shard.cardSelect(mid));
+            }).then(function (r3) {
+                ok(r3.ok && r3.rows[0].value === 'Running\u2026', 'OK again while it runs is ignored');
+                return wait(900);
+            }).then(function () {
+                ok(executed.length === 3 && shard.card().rows[0].value === 'Run', 'the macro ran once, on its own (' + executed.length + ' sends)');
+                failSend = true;
+                return Promise.resolve(shard.cardSelect(mid));
+            }).then(function () { return wait(200); }).then(function () {
+                failSend = false;
+                var card2 = shard.card();
+                ok(card2.rows[0].value === 'Failed' && /step 1 \(Sam power\)/.test(card2.note), 'a macro that failed says so on the card: ' + card2.note);
+            });
+        }).then(function () {
+            // stop() ends a macro between its steps and drops what is queued
+            return call('POST', 'codes/save', { name: 'Slow', proto: 'MACRO', steps: [{ id: ids.sam, wait: 3000 }, { id: ids.raw, wait: 0 }] });
         }).then(function (r) {
-            ok(r.ok && executed.length === 3, 'and OK on its row runs it');
+            var slow = r.json.id, t0 = Date.now();
+            executed = [];
+            var running = call('POST', 'send', { id: slow }), queued = call('POST', 'send', { id: mid });
+            return wait(300).then(function () {
+                ok(executed.length === 1, 'the first step is out and the macro waits');
+                shard.stop();
+                return Promise.all([running, queued]);
+            }).then(function (both) {
+                ok(both[0].json.ok === false && /stopped/.test(both[0].json.note) && Date.now() - t0 < 1500, 'stop() ends a waiting macro at once: ' + both[0].json.note + ' after ' + (Date.now() - t0) + ' ms');
+                ok(both[1].json.ok === false && /stopped/.test(both[1].json.note), 'and a queued macro does not start: ' + both[1].json.note);
+                return wait(3200);
+            }).then(function () {
+                ok(executed.length === 1, 'nothing more was sent after stop() (' + executed.length + ' send)');
+                shard.start();
+                executed = [];
+                return call('POST', 'send', { id: ids.sam });
+            }).then(function (r2) {
+                ok(r2.json.ok && executed.length === 1, 'after start() it sends again');
+                return call('POST', 'codes/delete', { id: slow });
+            });
+        }).then(function () {
             ids.macro = mid;
         });
     }),
@@ -406,6 +462,14 @@ var steps = [
             return call('POST', 'import', { text: 'Filetype: IR signals file\nVersion: 1\n#\nname: Power\ntype: parsed\nprotocol: NEC\naddress: 07 00 00 00\ncommand: 02 00 00 00\n#\nname: Odd\ntype: parsed\nprotocol: Nope\naddress: 00 00 00 00\ncommand: 00 00 00 00\n' });
         }).then(function (r) {
             ok(r.json.codes === 1 && r.json.skipped.length === 1, 'a Flipper file adds what it can and names the rest: ' + JSON.stringify(r.json));
+            // a macro that holds a macro is not imported
+            var m = config.codes.filter(function (c) { return c.proto === 'MACRO'; })[0], plain = config.codes.filter(function (c) { return c.proto !== 'MACRO'; })[0];
+            return call('POST', 'import', { data: { format: 'vetro-ir', version: 1, remotes: [], codes: [
+                { id: 'p1', name: plain.name, proto: plain.proto, irp: plain.irp, params: plain.params, value: plain.value, bits: plain.bits, raw: plain.raw, hz: plain.hz },
+                { id: 'm1', name: 'Inner', proto: 'MACRO', steps: [{ id: 'p1', wait: 100 }, { id: 'p1', wait: 0 }] },
+                { id: 'm2', name: 'Outer', proto: 'MACRO', steps: [{ id: 'm1', wait: 0 }] }] } });
+        }).then(function (r) {
+            ok(r.json.codes === 1 && r.json.skipped.length === 1 && /Outer/.test(r.json.skipped[0]) && /cannot hold another macro/.test(r.json.skipped[0]), 'an imported macro of a macro is skipped: ' + JSON.stringify(r.json.skipped));
             return call('POST', 'import', { text: 'hello' });
         }).then(function (r) {
             ok(r.code === 400 && /neither/.test(r.json.error), 'other text is refused');
@@ -426,6 +490,11 @@ var steps = [
             return call('POST', 'db/bycode', { raw: [1, 2] });
         }).then(function (r) {
             ok(r.code === 400, 'bycode without a code');
+            var big = '';
+            while (big.length < 70000) big += 'xxxxxxxxxx';
+            return call('POST', 'send', { name: big });
+        }).then(function (r) {
+            ok(r.code === 400 && /too large/.test(r.json.error), 'a route that needs little takes at most 64 KB');
             return call('GET', 'nothing/here');
         }).then(function (r) { ok(r.code === 404, 'an unknown route is left to Vetro'); });
     }),

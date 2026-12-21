@@ -9,7 +9,8 @@ IR receiver and IR emitter:
   shape (rounded, square, round, pill) and colour, sends one saved code, and sends it from the TV or from the smart
   remote (per button, or as the remote says). A button can be set to repeat while it is held (volume, channels): it
   is sent again as soon as the TV has answered the send before, not sooner than 450 ms after the press, in the
-  dashboard and on the phone page; a tap stays one send. "Add all saved codes" fills the free cells.
+  dashboard and on the phone page; a tap stays one send. A hold ends after 60 sends, or when the page goes to the
+  background or loses focus. "Add all saved codes" fills the free cells.
   `ir/my-remotes.js`, `ir/my-remotes.css`; kept in the Shard's config (up to 20 remotes of 150 buttons).
 <img src="docs/phone-remote.png" alt="A remote from My remotes on an Android phone" width="270" align="right">
 
@@ -28,8 +29,10 @@ IR receiver and IR emitter:
   last tab is remembered). It has its own key, also accepted for a key press of any remote, and its own "New address".
 - **Macros:** a saved code of the kind "Macro" sends up to 12 saved codes in a row, each followed by its own pause
   (0 to 5 s). It is a code like any other: on a remote's button, on the Control center card, by name from another
-  device, from the TV or from the smart remote. It stops at the first step that fails and says which; a macro cannot
-  hold another macro, and macros run one at a time.
+  device, from the TV or from the smart remote. It stops at the first step that fails and says which. A macro cannot
+  hold another macro (refused when it is saved, imported or run). Macros run one at a time, and one that is running
+  or waiting its turn is not started a second time, so a second press cannot undo the first. Switching the Shard off
+  ends a macro between its steps and drops what is queued: nothing is sent after `stop()`.
 - **Backup and sharing:** Export writes every code, macro and remote as one JSON text (no phone addresses); the codes
   also as a Flipper `.ir` file of raw timings. Import takes either: a code that is here already (the same code, or the
   same signal saved another way) is not added twice, a remote that is here unchanged is left alone, and an imported
@@ -37,7 +40,9 @@ IR receiver and IR emitter:
   file" shows when the page is opened on its own.
 - **Codes:** a library of named codes (protocol and value, or raw timings) with carrier and repeat count; send,
   edit, reorder, delete. The Control center card "IR remote" shows only the codes ticked under Card (up to seven,
-  none at first); OK on a row sends that code from the TV, once.
+  none at first); OK on a row sends that code from the TV, once. A macro on the card is started and runs on its own
+  (the card has 10 seconds for an answer, a macro can take a minute): its row reads "Running…", OK on it while it runs
+  does nothing, and if it fails the row reads "Failed" with the reason in the card's note.
 - **Send or save a code:** a protocol and hex value, raw timings in microseconds (signs and commas are fine) or Pronto
   hex, with any carrier from 20 to 60 kHz. *Learn* takes the next code the TV hears.
 - **IR log:** while the page is open, everything the TV's IR receiver hears, what the TV sends and, optionally, what an
