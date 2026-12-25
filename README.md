@@ -10,7 +10,9 @@ IR receiver and IR emitter:
   remote (per button, or as the remote says). A button can be set to repeat while it is held (volume, channels): it
   is sent again as soon as the TV has answered the send before, not sooner than 450 ms after the press, in the
   dashboard and on the phone page; a tap stays one send. A hold ends after 60 sends, or when the page goes to the
-  background or loses focus. "Add all saved codes" fills the free cells.
+  background or loses focus. On the phone page such a key keeps its touch (`touch-action: none`): before 0.16.1 a thumb
+  that drifted a few millimetres during the hold turned it into a scroll gesture, the browser cancelled the pointer
+  and the repeat ended. A swipe that starts on such a key therefore does not scroll the page. "Add all saved codes" fills the free cells.
   `ir/my-remotes.js`, `ir/my-remotes.css`; kept in the Shard's config (up to 20 remotes of 150 buttons).
 <img src="docs/phone-remote.png" alt="A remote from My remotes on an Android phone" width="270" align="right">
 

@@ -344,6 +344,7 @@ var steps = [
             try { new Function(m[1]); } catch (e) { good = false; console.log('  ' + e.message); }
             ok(good, 'its script parses');
             ok(/"hold":true/.test(r.body) && r.body.indexOf('"macro":{"' + ids.macro + '":1}') > 0, 'the phone page knows which keys repeat and which codes are macros');
+            ok(r.body.indexOf('#g .mrh{touch-action:none}') > 0 && r.body.indexOf('(b.hold?" mrh":"")') > 0, 'a key that repeats keeps its touch, so a drifting thumb does not end the hold');
             return call('GET', 'r/' + rid + '.webmanifest?k=' + key);
         }).then(function (r) {
             ok(r.json && r.json.display === 'standalone' && r.json.icons.length === 2 && r.json.start_url === rid + '?k=' + key, 'the manifest');
@@ -470,6 +471,12 @@ var steps = [
                 { id: 'm2', name: 'Outer', proto: 'MACRO', steps: [{ id: 'm1', wait: 0 }] }] } });
         }).then(function (r) {
             ok(r.json.codes === 1 && r.json.skipped.length === 1 && /Outer/.test(r.json.skipped[0]) && /cannot hold another macro/.test(r.json.skipped[0]), 'an imported macro of a macro is skipped: ' + JSON.stringify(r.json.skipped));
+            return call('POST', 'import', 'null');
+        }).then(function (r) {
+            ok(r.code === 400 && /neither/.test(r.json.error), 'a body that is JSON but no object is an empty request: ' + r.json.error);
+            return call('POST', 'codes/delete', '[1,2]');
+        }).then(function (r) {
+            ok(r.code === 200 && r.json.ok, 'and deletes nothing');
             return call('POST', 'import', { text: 'hello' });
         }).then(function (r) {
             ok(r.code === 400 && /neither/.test(r.json.error), 'other text is refused');

@@ -1103,7 +1103,7 @@ module.exports = function (ctx) {
     // A macro: its codes one after another through one(code), each followed by its pause. It stops at the first
     // step that fails and says which. Macros run one at a time; one that is running or waiting its turn is not
     // started a second time (a second press of "everything on" must not switch everything off again).
-    var macros = Promise.resolve(), running = {}, waits = [];
+    var macros = Promise.resolve(), running = Object.create(null), waits = [];
     function byId(id) { for (var i = 0; i < cfg.codes.length; i++) if (cfg.codes[i].id === id) return cfg.codes[i]; return null; }
     // Why a macro cannot be saved or run, or '': every step has to be a saved code that is not a macro itself.
     // checkCode() cannot tell: it looks at one code alone, also while the library is still being read.
@@ -1174,7 +1174,7 @@ module.exports = function (ctx) {
     // { text } (an export of this Shard, or a Flipper .ir file) or { data }: adds what is not here yet.
     function importData(b) {
         var text = typeof b.text === 'string' ? b.text : '', data = b.data && typeof b.data === 'object' ? b.data : null;
-        var res = { ok: true, codes: 0, same: 0, remotes: 0, sameRemotes: 0, skipped: [] }, map = {}, signals = {};
+        var res = { ok: true, codes: 0, same: 0, remotes: 0, sameRemotes: 0, skipped: [] }, map = Object.create(null), signals = Object.create(null);
         function signal(c) {                    // the first frame a code sends, or null (a macro, or it cannot be rendered)
             if (c.proto === 'MACRO') return null;
             if (c.id && signals[c.id] !== undefined) return signals[c.id];
@@ -1440,6 +1440,9 @@ module.exports = function (ctx) {
             '#g .mrc-green{background:linear-gradient(180deg,#3fae68,#22713d);color:#fff}#g .mrc-yellow{background:linear-gradient(180deg,#f0cb4a,#c39b17);color:#241a00}' +
             '#g .mrc-purple{background:linear-gradient(180deg,#8a6ae0,#5a3aa8);color:#fff}#g .mrc-gray{background:linear-gradient(180deg,#5b606b,#3c4048);color:#fff}' +
             '#g .mrnone{opacity:.45}' +
+            // A key that repeats while held keeps its touch: otherwise a thumb that drifts a few millimetres turns the
+            // hold into a scroll gesture, the browser cancels the pointer and the repeat ends.
+            '#g .mrh{touch-action:none}' +
             '#back{position:fixed;left:12px;top:12px;padding:8px 14px;border:0;border-radius:999px;background:var(--key1);color:var(--keytext);font:600 13px inherit;box-shadow:0 2px 8px var(--keysh)}' +
             '#m{min-height:1.3em;margin:auto 0 0;padding-top:18px;text-align:center;font-size:12px;color:var(--msg)}#m .ok{color:var(--ok)}#m .err{color:var(--bad)}' +
             '</style></head><body><div class="rc"><div class="top"><div class="led" id="led"></div><div class="logo" id="lg">' + htmlEsc(r.name) + '</div></div><div id="tabs" hidden></div>' +
@@ -1463,7 +1466,7 @@ module.exports = function (ctx) {
             'if(H){clearTimeout(H.timer);H=null}}document.onpointerup=document.onpointercancel=letGo;window.onblur=letGo;window.onpagehide=letGo;' +
             'document.onvisibilitychange=function(){if(document.hidden)letGo()};$("g").oncontextmenu=function(e){e.preventDefault()};' +
             'function draw(){var h="";R.buttons.forEach(function(b,k){var n=R.names[b.code]||"",t=b.glyph||b.label||n||"?";' +
-            'h+="<button type=button class=\\"mrb mr-"+b.shape+(b.color?" mrc-"+b.color:"")+(n?"":" mrnone")+"\\" data-k="+k+" style=\\"grid-column:"+(b.x+1)+" / span "+b.w+";grid-row:"+(b.y+1)+" / span "+b.h+"\\">"+(b.glyph&&irIcon(b.glyph)?irIcon(b.glyph):"<span class=\\"mrl"+(b.glyph?" mrg":"")+(b.w===1&&t.length>4?" mrsm":"")+"\\">"+esc(t)+"</span>")+"</button>"});$("g").innerHTML=h}' +
+            'h+="<button type=button class=\\"mrb mr-"+b.shape+(b.color?" mrc-"+b.color:"")+(n?"":" mrnone")+(b.hold?" mrh":"")+"\\" data-k="+k+" style=\\"grid-column:"+(b.x+1)+" / span "+b.w+";grid-row:"+(b.y+1)+" / span "+b.h+"\\">"+(b.glyph&&irIcon(b.glyph)?irIcon(b.glyph):"<span class=\\"mrl"+(b.glyph?" mrg":"")+(b.w===1&&t.length>4?" mrsm":"")+"\\">"+esc(t)+"</span>")+"</button>"});$("g").innerHTML=h}' +
             'function say(t,c){$("m").innerHTML=c?"<span class="+c+">"+esc(t)+"</span>":esc(t)}' +
             '$("g").onclick=function(e){var t=e.target;while(t&&t!==this&&!t.getAttribute("data-k"))t=t.parentNode;if(!t||t===this)return;if(SKIP){SKIP=0;return}fire(+t.getAttribute("data-k"))};' +
             // one press of key k; then() runs after the TV said it was sent
@@ -1805,7 +1808,11 @@ module.exports = function (ctx) {
             var s = '';
             req.setEncoding('utf8');
             req.on('data', function (d) { s += d; if (s.length > (max || BODY_MAX)) { reject(new Error('Body too large')); if (req.destroy) req.destroy(); } });
-            req.on('end', function () { try { resolve(s ? JSON.parse(s) : {}); } catch (e) { reject(new Error('Invalid JSON')); } });
+            req.on('end', function () {
+                var v;
+                try { v = s ? JSON.parse(s) : {}; } catch (e) { return reject(new Error('Invalid JSON')); }
+                resolve(v && typeof v === 'object' && !Array.isArray(v) ? v : {});      // null, a list or a number: nothing asked
+            });
             req.on('error', reject);
         });
     }
@@ -1836,11 +1843,14 @@ module.exports = function (ctx) {
         readJson(req, max).then(fn).then(function (r) {
             if (r && typeof r === 'object' && r.rev === undefined) { r.rev = rev; r.revWas = was; }
             json(res, r);
-        }, function (e) { json(res, { ok: false, error: e.message, note: e.message }, 400); });
+        }, function (e) {
+            loaded = null;          // whatever the handler had changed before it gave up is read again from the config
+            json(res, { ok: false, error: e.message, note: e.message }, 400);
+        });
     }
 
     // The card's rows: a macro that is running says so, one that failed says why (in the card's note).
-    var cardFailed = {};
+    var cardFailed = Object.create(null);
     function cardRows(on) {
         var note = '';
         var rows = on.map(function (c) {
@@ -1876,7 +1886,7 @@ module.exports = function (ctx) {
                 // row while it runs is ignored. How it ended shows on the row until the next press.
                 if (!running[c.id]) {
                     delete cardFailed[c.id];
-                    runMacro(c, sendOne).then(function (r) { if (!r.ok && !r.busy) cardFailed[c.id] = r.note || 'failed'; }, function (e) { cardFailed[c.id] = String(e && e.message || e); });
+                    runMacro(c, sendOne).then(function (r) { if (!r.ok && !r.busy && r.note !== STOPPED) cardFailed[c.id] = r.note || 'failed'; }, function (e) { cardFailed[c.id] = String(e && e.message || e); });
                 }
                 var now = cardRows(cardCodes());
                 return Promise.resolve({ ok: true, note: now.note, rows: now.rows });
